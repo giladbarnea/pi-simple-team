@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { childToolNames } from "../child-tools.ts";
 import teamExtension from "../index.ts";
 import { canonicalProjectDirectory, claimTeamLease, writeTeamManifest } from "../team-registry.ts";
 import { loadAsBunStandalonePi, useEnvironment } from "./pi-launch.ts";
@@ -13,7 +14,7 @@ type JsonRecord = Record<string, unknown>;
 type ToolResult = { content: Array<{ type: string; text: string }>; details: JsonRecord };
 type RegisteredTool = { name: string; execute: (id: string, params: JsonRecord, signal: AbortSignal, update: undefined, context: unknown) => Promise<ToolResult> };
 type ModelRequest = { model: string; reasoning_effort?: string; messages: Array<{ role: string; content: unknown }>; tools?: Array<{ function?: { name?: string } }> };
-type TeammateRecord = { name: string; teammateId: string; model: string; thinking: string; extensionPaths?: string[]; sessionFile: string; live: boolean; active: boolean; held?: boolean };
+type TeammateRecord = { name: string; teammateId: string; model: string; thinking: string; extensionPaths?: string[]; piCliArgs?: string[]; sessionFile: string; live: boolean; active: boolean; held?: boolean };
 type SessionEntry = { type: string; provider?: string; modelId?: string; thinkingLevel?: string };
 type Status = { word: string; phrase: string };
 
@@ -24,7 +25,7 @@ const teamName = "update";
  * `holdResponses` keeps each later request open until `release`, so a teammate stays busy. `failNextResponse` fails the next request.
  * Each request's text carries its teammate's name in the briefing, so `requestsFor` separates teammates.
  */
-async function startMain(directory: string) {
+async function startMain(directory: string, herdr = false) {
 	const executable = Bun.which("pi");
 	assert.ok(executable, "The real-Pi check requires pi on PATH.");
 	const agentDirectory = path.join(directory, "agent");
@@ -53,27 +54,49 @@ async function startMain(directory: string) {
 	fs.writeFileSync(path.join(agentDirectory, "models.json"), JSON.stringify({ providers: { local: {
 		baseUrl: `http://127.0.0.1:${provider.port}/v1`, api: "openai-completions", apiKey: "local-fixture", models: [model("a"), model("b")],
 	} } }));
-	fs.writeFileSync(path.join(agentDirectory, "settings.json"), JSON.stringify({ compaction: { enabled: false }, retry: { enabled: false } }));
+	fs.writeFileSync(path.join(agentDirectory, "settings.json"), JSON.stringify({ compaction: { enabled: false }, retry: { enabled: false }, defaultProjectTrust: "always" }));
+	const commands = path.join(directory, "bin");
+	const paneState = path.join(directory, "panes");
+	if (herdr) {
+		assert.ok(Bun.which("script"), "The Herdr launch test needs util-linux script for a private PTY.");
+		fs.mkdirSync(commands);
+		fs.mkdirSync(paneState);
+		const command = path.join(commands, "herdr");
+		fs.copyFileSync(path.join(import.meta.dir, "pty-herdr.cjs"), command);
+		fs.chmodSync(command, 0o755);
+	}
 	const launcher = path.join(directory, "pi-launcher");
 	const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-	fs.writeFileSync(launcher, `#!/bin/sh\nexec ${quote(executable)} --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
-	const restoreAgentEnvironment = useEnvironment({ PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" });
+	fs.writeFileSync(launcher, `#!/bin/sh\nif [ -n "$PI_TEST_PANE_PID_FILE" ]; then printf '%s' "$$" > "$PI_TEST_PANE_PID_FILE"; fi\nexec ${quote(executable)} --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
+	const restoreAgentEnvironment = useEnvironment({
+		PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1",
+		...(herdr ? { PATH: `${commands}${path.delimiter}${process.env.PATH}`, HERDR_TAB_ID: "test-tab", HERDR_PANE_ID: "main-pane", PI_TEST_PANE_STATE: paneState } : {}),
+	});
 	const tools = new Map<string, RegisteredTool>();
 	const shutdownHandlers: Array<() => Promise<void>> = [];
 	const context = {
 		cwd: projectDirectory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local", id: "a" }, { provider: "local", id: "b" }] },
 		sessionManager: { getCwd: () => projectDirectory, getSessionId: () => "update-main", getSessionFile: () => path.join(directory, "main.jsonl") },
 	};
-	const api = {
-		on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {
-			if (event === "session_start") void handler({ reason: "startup" }, context);
-			if (event === "session_shutdown") shutdownHandlers.push(() => handler({ reason: "quit" }, context));
-		},
-		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
-		sendMessage: (message: { content: string }) => notices.push(message.content),
-		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
-	} as unknown as ExtensionAPI;
-	loadAsBunStandalonePi(launcher, () => teamExtension(api));
+	const loadMain = async (): Promise<void> => {
+		const starts: Array<Promise<void>> = [];
+		const api = {
+			on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {
+				if (event === "session_start") starts.push(handler({ reason: "startup" }, context));
+				if (event === "session_shutdown") shutdownHandlers.push(() => handler({ reason: "quit" }, context));
+			},
+			registerCommand: () => undefined, registerMessageRenderer: () => undefined,
+			sendMessage: (message: { content: string }) => notices.push(message.content),
+			registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
+		} as unknown as ExtensionAPI;
+		loadAsBunStandalonePi(launcher, () => teamExtension(api));
+		await Promise.all(starts);
+	};
+	const quitMain = async (): Promise<void> => {
+		for (const shutdown of shutdownHandlers.splice(0)) await shutdown();
+		tools.clear();
+	};
+	await loadMain();
 	const execute = async (name: string, params: JsonRecord): Promise<ToolResult> => {
 		const tool = tools.get(name);
 		assert.ok(tool, `Expected the ${name} tool. Registered: ${[...tools.keys()]}`);
@@ -90,7 +113,8 @@ async function startMain(directory: string) {
 		assert.fail(`Timed out waiting for ${description}.`);
 	};
 	return {
-		modelRequests, notices, projectDirectory, execute, roster, listed, statusOf, waitFor,
+		modelRequests, notices, projectDirectory, agentDirectory, execute, roster, listed, statusOf, waitFor,
+		restartMain: async () => { await quitMain(); await loadMain(); },
 		requestsFor: (name: string): ModelRequest[] => modelRequests.filter((request) => JSON.stringify(request.messages).includes(`You are ${name}, a teammate`)),
 		holdResponses: () => { holdResponses = true; },
 		failNextResponse: () => { failNextResponse = true; },
@@ -102,7 +126,7 @@ async function startMain(directory: string) {
 		close: async (): Promise<void> => {
 			holdResponses = false;
 			for (const resolve of held.splice(0)) resolve();
-			for (const shutdown of shutdownHandlers) await shutdown();
+			await quitMain();
 			provider.stop(true);
 			restoreAgentEnvironment();
 		},
@@ -111,9 +135,9 @@ async function startMain(directory: string) {
 
 type Main = Awaited<ReturnType<typeof startMain>>;
 
-async function withMain(run: (main: Main, directory: string) => Promise<void>): Promise<void> {
+async function withMain(run: (main: Main, directory: string) => Promise<void>, herdr = false): Promise<void> {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-update-"));
-	const main = await startMain(directory);
+	const main = await startMain(directory, herdr);
 	try {
 		await run(main, directory);
 	} finally {
@@ -189,6 +213,95 @@ async function holdBusyRun(main: Main, name = "x"): Promise<void> {
 }
 
 const realPi = describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1");
+
+for (const transport of ["RPC", "Herdr"] as const) {
+	const herdr = transport === "Herdr";
+	test.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1" || (herdr && process.platform !== "linux"))(`piCliArgs: ${transport} preserves each teammate's loadout through explicit and automatic restarts`, async () => {
+		await withMain(async (main, directory) => {
+			const inbox = "plannotator_inbox";
+			const extensionDirectory = path.join(main.agentDirectory, "extensions");
+			fs.mkdirSync(extensionDirectory);
+			writeToolExtension(extensionDirectory, inbox);
+			const keeperDirectory = path.join(directory, "an extension's files");
+			fs.mkdirSync(keeperDirectory);
+			const keeper = writeToolExtension(keeperDirectory, "explicit_keeper");
+			const args = ["--exclude-tools", inbox, "--thinking", "high", "--provider", "local", "--model", "a", "--models", "local/b"];
+			await main.spawn(false, [{ name: "x", model: undefined, thinking: undefined, piCliArgs: args }, { name: "y" }].map((member) => ({ ...member, showOnHerdrPane: herdr })));
+			await finishFirstTurns(main, ["x", "y"]);
+			const original = await main.listed();
+			assert.deepEqual(original.piCliArgs, args);
+			assert.equal((await main.listed("y")).piCliArgs, undefined);
+			const defaults = declaredTools(main.requestsFor("y")[0]!).sort();
+			assert.ok(defaults.includes(inbox), "The default discovery control must include Inbox.");
+			assert.ok(childToolNames.every((tool) => defaults.includes(tool)), `Default tools: ${defaults}`);
+			assert.equal(main.requestsFor("y")[0]!.reasoning_effort, "low");
+			const filtered = defaults.filter((tool) => tool !== inbox);
+			const assertFiltered = (): void => {
+				const current = main.requestsFor("x").at(-1)!;
+				assert.deepEqual(declaredTools(current).sort(), filtered, "Only the selected teammate's Inbox tool must be removed.");
+				assert.equal(current.reasoning_effort, "high", "The CLI thinking option must reach Pi.");
+				assert.equal(current.model, "a", "The resolved --model wins over the --models cycling list.");
+			};
+			assertFiltered();
+			const send = async (target = "x"): Promise<ModelRequest> => {
+				const prior = main.requestsFor(target).length;
+				await main.execute("team_send_message", { targets: [target], message: `Continue ${prior + 1}.` });
+				await main.waitFor("the teammate to send its request and settle", async () => main.requestsFor(target).length === prior + 1 && !(await main.listed(target)).active);
+				return main.requestsFor(target).at(-1)!;
+			};
+			const spawnCount = async (): Promise<number> => ((await main.execute("team_log", { targets: [teamName] })).details.entries as Array<{ kind: string }>).filter((entry) => entry.kind === "spawn").length;
+			const launches = await spawnCount();
+			await assert.rejects(main.execute("team_spawn", { teamName: "refused", commonPrompt: "Answer.", showOnHerdrPanes: herdr, teammates: [
+				{ name: "normal", model: "local/a", systemPrompt: "Answer." },
+				{ name: "bad", model: "local/a", systemPrompt: "Answer.", piCliArgs: ["--tools", "-team_status"] },
+			] }), /Teammate "bad".*required team tool team_status/);
+			const teams = (await main.execute("team_list", { includeDormantTeams: true })).details.teams as Array<{ teamName: string }>;
+			assert.deepEqual(teams.map(({ teamName }) => teamName), [teamName], "An invalid spawn must leave no new team or reservation.");
+			await assert.rejects(main.execute("team_update_teammates", { teammates: [{ teammate: "x", piCliArgs: [] }, { teammate: "y", thinking: "low", piCliArgs: ["--thinking", "high"] }] }), /Teammate "y": Use thinking or --thinking, not both/);
+			await assert.rejects(main.execute("team_update_teammates", { teammates: [{ teammate: "x", piCliArgs: ["--tools", "-team_status"] }] }), /Teammate "x".*required team tool team_status/);
+			await assert.rejects(main.execute("team_add_teammates", { team: teamName, teammates: [{ name: "z", model: "local/a", systemPrompt: "Answer.", piCliArgs: ["--tools", "-team_status"] }] }), /Teammate "z".*required team tool team_status/);
+			assert.equal(await spawnCount(), launches, "Invalid calls must not launch any teammate in the batch.");
+			assert.deepEqual((await main.roster()).map(({ name, live }) => ({ name, live })), [{ name: "x", live: true }, { name: "y", live: true }]);
+			assert.deepEqual((await main.listed()).piCliArgs, args);
+
+			const stop = async (): Promise<void> => { await main.execute("team_shutdown", { team: teamName }); };
+			const resume = async (updates?: JsonRecord[]): Promise<void> => {
+				await main.execute("team_resume", { team: teamName, showOnHerdrPanes: herdr, startIdle: true, ...(updates ? { teammateUpdates: updates } : {}) });
+				assert.equal((await main.listed()).teammateId, original.teammateId, "Keep the same Pi conversation.");
+			};
+			await stop();
+			await resume();
+			await send();
+			assertFiltered();
+			await main.restartMain();
+			assert.match(main.notices.at(-1) ?? "", /reattached/i);
+			assert.deepEqual((await main.listed()).piCliArgs, args, "Automatic reattachment loads the saved argv.");
+			assert.equal((await main.listed()).teammateId, original.teammateId);
+			await send();
+			assertFiltered();
+
+			await stop();
+			await resume([{ teammate: "x", piCliArgs: [] }]);
+			assert.equal((await main.listed()).piCliArgs, undefined);
+			assert.deepEqual(declaredTools(await send()).sort(), defaults, "[] restores default discovery on the next process.");
+			await main.execute("team_update_teammates", { teammates: [{ teammate: "x", piCliArgs: ["--no-extensions", "--extension", keeper] }] });
+			const request = await send();
+			assert.ok(declaredTools(request).includes("explicit_keeper"), "An explicit extension path with a space and apostrophe must reach Pi as one argument.");
+			assert.ok(childToolNames.every((tool) => declaredTools(request).includes(tool)), "Explicit Simple Team runtime survives --no-extensions.");
+			assert.ok(!declaredTools(request).includes(inbox), "The default-discovered extension must not load.");
+			assert.match(conversationText(request), /Pi CLI options changed/);
+			assert.doesNotMatch(conversationText(request), /--no-extensions|explicit_keeper\.ts/);
+			assert.deepEqual(declaredTools(await send("y")).sort(), defaults);
+
+			const sessionId = "cli-selected-session";
+			await main.execute("team_add_teammates", { team: teamName, startIdle: true, teammates: [{
+				name: "z", systemPrompt: "Answer.", showOnHerdrPane: herdr, piCliArgs: ["--session-id", sessionId, "--model", "local/b"],
+			}] });
+			assert.equal((await main.listed("z")).teammateId, sessionId, "A CLI session selector takes the normal attachment path.");
+			assert.equal((await send("z")).model, "b");
+		}, herdr);
+	}, 90_000);
+}
 
 realPi("team_update_teammates changes a live teammate in its own conversation", () => {
 	test("an idle teammate's next run uses the new model, thinking level and extension after its saved history, and its teammate keeps everything", async () => {

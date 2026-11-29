@@ -53,10 +53,11 @@ for (const name of ["team_spawn", "team_add_teammates"]) test(`${name} exposes t
 		const result = await call("codemode", { code: `text(await describeTool(${JSON.stringify(name)}));` });
 		const text = result.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
 		assert.equal(result.isError, false, text);
-		for (const field of ["name: string", "systemPrompt: string", "model?: string", "session?: string", "forkContext?: boolean", "thinking?:", "extensionPaths?: Array<string>", "canManageOwnTeams?: boolean", "showOnHerdrPane?: boolean"]) {
+		for (const field of ["name: string", "systemPrompt: string", "model?: string", "session?: string", "forkContext?: boolean", "thinking?:", "extensionPaths?: Array<string>", "piCliArgs?: Array<string>", "canManageOwnTeams?: boolean", "showOnHerdrPane?: boolean"]) {
 			assert.ok(text.includes(field), `Agents must discover ${field} without reading implementation source. Actual discovery: ${text}`);
 		}
 		assert.match(text, /Required without session/, "Discovery must explain the required model for a new teammate.");
+		assert.match(text, /When a dedicated tool input param exists for your need, use it over a CLI argument\./);
 		assert.match(text, /forkContext[\s\S]*Defaults to false|Defaults to false[\s\S]*forkContext/, "Discovery must retain the fresh-context default.");
 		assert.match(text, /Defaults to xhigh without session; with session, omission restores Pi's settings/, "Discovery must preserve the distinct new and attachment defaults.");
 	});
@@ -91,6 +92,9 @@ for (const name of ["team_spawn", "team_add_teammates"]) test(`${name} preserves
 			{ model: "faux/faux-1" },
 			{ model: "faux/faux-1", forkContext: true },
 			{ session: "saved-session" },
+			{ piCliArgs: ["--model", "faux/faux-1"] },
+			{ piCliArgs: ["--session-id", "saved-session"] },
+			{ model: "faux/faux-1", piCliArgs: ["-e", "/extension.ts", "-e", "/extension.ts"] },
 			{ session: "/sessions/saved.jsonl", model: "faux/faux-1", thinking: "high", forkContext: false },
 			{ model: "faux/faux-1", thinking: "max", forkContext: false, canManageOwnTeams: true, showOnHerdrPane: true, extensionPaths: ["/trusted/extension.ts"] },
 		]) {

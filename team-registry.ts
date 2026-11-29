@@ -86,7 +86,8 @@ function isManifestMember(value: unknown): value is TeamManifestMember {
 		(member.needsBriefing === undefined || typeof member.needsBriefing === "boolean") &&
 		(member.session === undefined || typeof member.session === "string") &&
 		(member.contextPercent === undefined || typeof member.contextPercent === "number") &&
-		(member.extensionPaths === undefined || (Array.isArray(member.extensionPaths) && member.extensionPaths.every((value) => typeof value === "string" && path.isAbsolute(value))))
+		(member.extensionPaths === undefined || (Array.isArray(member.extensionPaths) && member.extensionPaths.every((value) => typeof value === "string" && path.isAbsolute(value)))) &&
+		(member.piCliArgs === undefined || (Array.isArray(member.piCliArgs) && member.piCliArgs.every((value) => typeof value === "string")))
 	);
 }
 

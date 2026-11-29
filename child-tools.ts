@@ -7,15 +7,15 @@ import { formatModelReference } from "./model-preflight.ts";
 import { lastRecordedModelActivity } from "./resume-message.ts";
 import { renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult } from "./render.ts";
 import { targetDescription, interruptDescription } from "./team-selection.ts";
+import { childToolNames } from "./teammate.ts";
+
+export { childToolNames } from "./teammate.ts";
 
 type JsonRecord = Record<string, unknown>;
 
 const teamMessageType = "pi-simple-team";
 const defaultInterruptWaitTimeoutMilliseconds = 25_000;
 const lifecycleCallbackRetryAttempts = 3;
-
-/** Every tool a teammate registers in registerChildTools. */
-export const childToolNames = ["get_context_window_usage", "team_send_message", "send_main_message", "team_status"] as const;
 
 /**
  * Pi 1.3 restores the tool loadout recorded in a resumed or forked transcript, and again after /tree. A teammate

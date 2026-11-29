@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { useModelNames } from "./model-names.ts";
-import { formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
+import { formatModelReference, formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
+import { validatePiCliArgs, type ValidatedPiCliArgs } from "./pi-cli-args.ts";
 import { latestReminderRecords, reminderType, type ReminderRecord } from "./reminder-records.ts";
 import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
@@ -68,7 +69,7 @@ interface ProcessRecord {
 	ended?: boolean;
 	lifeline?: net.Socket;
 	/** Settings main changed while this process was busy. They apply when it settles, and end with it. */
-	heldUpdate?: TeammateUpdate;
+	heldUpdate?: PreparedTeammateUpdate;
 }
 
 interface TeammateState {
@@ -79,6 +80,7 @@ interface TeammateState {
 	forkContext: boolean;
 	canManageOwnTeams: boolean;
 	extensionPaths: string[];
+	piCliArgs: string[];
 	transport: TeammateTransport;
 	sessionId?: string;
 	sessionFile?: string;
@@ -268,6 +270,7 @@ function teammateRecord(teammate: TeammateState): TeammateRecord {
 		sessionFile: teammate.sessionFile!,
 		...(teammate.session ? { session: teammate.session } : {}),
 		...(teammate.extensionPaths.length > 0 ? { extensionPaths: teammate.extensionPaths } : {}),
+		...(teammate.piCliArgs.length > 0 ? { piCliArgs: teammate.piCliArgs } : {}),
 	};
 }
 
@@ -500,7 +503,7 @@ function isUnexpectedExit(record: ProcessRecord, code: number | null, signal: No
  */
 function scheduleEndNotice(team: TeamState, teammate: TeammateState, happened: string, cause: string, advice: string): void {
 	const heldUpdate = teammate.processRecord?.heldUpdate;
-	const droppedUpdate = heldUpdate ? `\nIts held settings update (${describeSettings(heldUpdate)}) was not applied. Pass it in teammateUpdates when you resume it.` : "";
+	const droppedUpdate = heldUpdate ? `\nIts held settings update (${describeSettings(heldUpdate.requested)}) was not applied. Pass it in teammateUpdates when you resume it.` : "";
 	setTimeout(() => {
 		if (team.stopping || teams.get(team.id ?? team.name) !== team) return;
 		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ${happened}.\nCause: ${cause}\n${advice}${droppedUpdate}`);
@@ -541,13 +544,13 @@ function recordQuit(team: TeamState, teammate: TeammateState, signal: unknown): 
 	scheduleEndNotice(team, teammate, `shut down${afterSignal}`, `its Pi received ${signal} and shut down in order. ${signalReasons[signal as ShutdownSignal]}`, "Use team_resume to restart it if you still need it.");
 }
 
-async function kickoffTeammates(team: TeamState, teammates: TeammateState[], startIdle: boolean, resumption?: { instructions?: string; emptyRestarts: TeammateState[]; settings?: ReadonlyMap<string, TeammateUpdate> }): Promise<void> {
+async function kickoffTeammates(team: TeamState, teammates: TeammateState[], startIdle: boolean, resumption?: { instructions?: string; emptyRestarts: TeammateState[]; settings?: ReadonlyMap<string, PreparedTeammateUpdate> }): Promise<void> {
 	const outcomes = await Promise.allSettled(teammates.map((teammate) => {
 		const initialize = !resumption || resumption.emptyRestarts.includes(teammate) || teammate.needsBriefing;
 		const message = [
 			initialize && composeTeamBriefing(team.name, team.teamPrompt, teammate.name, teammate.prompt, [...team.members.keys()], teammate.canManageOwnTeams),
 			resumption && composeResumptionMessage(team.name, teammate.name, teammate.lastModelActivityAt, resumption.instructions),
-			resumption?.settings?.has(teammate.name) && composeSettingsMessage(describeSettings(resumption.settings.get(teammate.name)!), []),
+			resumption?.settings?.has(teammate.name) && composeSettingsMessage(describeSettings(resumption.settings.get(teammate.name)!.requested), []),
 		].filter(Boolean).join("\n\n");
 		return queueDelivery(team, "main", teammate, message, false, !startIdle).then(() => {
 			teammate.needsBriefing = undefined;
@@ -694,6 +697,33 @@ function validateExtensionPaths(extensionPaths: readonly string[]): void {
 	}
 }
 
+function checkedPiCliArgs(teammate: { name: string; canManageOwnTeams?: boolean }, args: readonly string[], dedicated: Pick<Teammate, "model" | "thinking" | "session"> = {}): ValidatedPiCliArgs {
+	try {
+		return validatePiCliArgs(args, dedicated, Boolean(teammate.canManageOwnTeams));
+	} catch (error) {
+		throw new Error(`Teammate ${JSON.stringify(teammate.name)}: ${(error as Error).message}`);
+	}
+}
+
+/** @example cliModelForTeammate("x", "probe", "local", [{ provider: "local", id: "probe" }]) // "local/probe" */
+function cliModelForTeammate(name: string, model: string | undefined, provider: string | undefined, availableModels: readonly ModelReference[]): string {
+	if (!model) throw new Error(`Teammate ${JSON.stringify(name)}: --provider requires --model or the model input.`);
+	const matches = availableModels.filter((candidate) => (provider === undefined || provider === candidate.provider)
+		&& (model === candidate.id || model === formatModelReference(candidate)));
+	if (matches.length === 1) return formatModelReference(matches[0]);
+	throw new Error(`Teammate ${JSON.stringify(name)}: Pi CLI model ${JSON.stringify(model)} ${matches.length > 1 ? "is ambiguous" : "is not available"}${provider === undefined ? "" : ` for provider ${JSON.stringify(provider)}`}. Use an available canonical provider/model ID.`);
+}
+
+function prepareTeammateDefinition(spec: Teammate, availableModels: readonly ModelReference[]): Teammate {
+	const cli = checkedPiCliArgs(spec, spec.piCliArgs ?? [], spec);
+	const model = cli.model !== undefined || cli.provider !== undefined
+		? cliModelForTeammate(spec.name, cli.model ?? spec.model, cli.provider, availableModels)
+		: spec.model;
+	const session = spec.session ?? cli.session;
+	if (model === undefined && session === undefined) throw new Error(`Teammate ${JSON.stringify(spec.name)}: model is required without a session.`);
+	return { ...spec, model, session, thinking: spec.thinking ?? cli.thinking };
+}
+
 function createTeammateState(teammateSpec: Teammate, attachment?: ReturnType<typeof resolveSessionAttachment>, projectDirectory?: string): TeammateState {
 	const teammateName = compactName(teammateSpec.name);
 	const thinking = teammateSpec.thinking ?? defaultThinkingLevel;
@@ -714,6 +744,7 @@ function createTeammateState(teammateSpec: Teammate, attachment?: ReturnType<typ
 		forkContext: Boolean(teammateSpec.forkContext),
 		canManageOwnTeams: Boolean(teammateSpec.canManageOwnTeams),
 		extensionPaths,
+		piCliArgs: teammateSpec.piCliArgs ?? [],
 		transport: teammateSpec.showOnHerdrPane ? "herdr" : "rpc",
 		sessionMaterialized: Boolean(attachment?.file),
 		needsBriefing: true,
@@ -796,7 +827,7 @@ function launchSessionArguments(team: Pick<TeamState, "mainSessionFile">, teamma
 	return [];
 }
 
-function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions): void {
+function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions, extraArguments: string[]): void {
 	const args = [
 		"--mode",
 		"rpc",
@@ -809,7 +840,7 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 		...launchSettingArguments(teammate, options),
 	];
 	const [executable, ...piArguments] = team.parentPiCommand;
-	const proc = childProcess.spawn(executable, [...piArguments, ...args], {
+	const proc = childProcess.spawn(executable, [...piArguments, ...args, ...extraArguments], {
 		cwd: team.projectDirectory ?? process.cwd(),
 		stdio: ["pipe", "ignore", "pipe"],
 		env: { ...process.env, ...childEnvironmentOverrides(team, teammate, participants) },
@@ -833,20 +864,29 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 	appendSpawnLog(team, teammate);
 }
 
-/**
- * Resolves and validates main's settings changes, keyed by teammate name, before anything restarts.
- * @example resolveTeammateUpdates([{ name: "x", teammateId: "s-1" }], [{ teammate: "s-1", thinking: "high" }], []).get("x")?.thinking // "high"
- */
-function resolveTeammateUpdates(members: readonly { name: string; teammateId: string }[], updates: readonly TeammateUpdate[], availableModels: readonly ModelReference[]): Map<string, TeammateUpdate> {
-	const resolved = new Map<string, TeammateUpdate>();
+interface PreparedTeammateUpdate {
+	requested: TeammateUpdate;
+	settings: TeammateUpdate;
+}
+
+/** Resolves and validates main's changes, including held changes, before any teammate restarts. */
+function resolveTeammateUpdates(members: readonly (Pick<TeammateRecord, "name" | "teammateId" | "canManageOwnTeams" | "piCliArgs"> & { heldUpdate?: TeammateUpdate })[], updates: readonly TeammateUpdate[], availableModels: readonly ModelReference[]): Map<string, PreparedTeammateUpdate> {
+	const resolved = new Map<string, PreparedTeammateUpdate>();
 	for (const update of updates) {
 		const [member] = resolveTeammates(members, [update.teammate]);
 		if (resolved.has(member.name)) throw new Error(`Duplicate settings for teammate "${member.name}". Combine them into one item.`);
-		if (update.model === undefined && update.thinking === undefined && update.extensionPaths === undefined) throw new Error(`Teammate "${member.name}" has no settings to change. Set model, thinking or extensionPaths.`);
-		validateExtensionPaths(update.extensionPaths ?? []);
-		resolved.set(member.name, update);
+		if (update.model === undefined && update.thinking === undefined && update.extensionPaths === undefined && update.piCliArgs === undefined) throw new Error(`Teammate "${member.name}" has no settings to change. Set model, thinking, extensionPaths or piCliArgs.`);
+		const requested = { ...member.heldUpdate, ...update };
+		validateExtensionPaths(requested.extensionPaths ?? []);
+		const cli = checkedPiCliArgs(member, requested.piCliArgs ?? [], requested);
+		if (cli.session !== undefined) throw new Error(`Teammate ${JSON.stringify(member.name)}: --session and --session-id are only allowed on spawn or add; an existing teammate keeps its session.`);
+		if (requested.piCliArgs === undefined) checkedPiCliArgs(member, member.piCliArgs ?? []);
+		const model = cli.model !== undefined || cli.provider !== undefined
+			? cliModelForTeammate(member.name, cli.model ?? requested.model, cli.provider, availableModels)
+			: requested.model;
+		resolved.set(member.name, { requested, settings: { ...requested, model, thinking: requested.thinking ?? cli.thinking } });
 	}
-	validateTeammateModels([...resolved].flatMap(([name, update]) => update.model === undefined ? [] : [{ name, model: update.model }]), availableModels);
+	validateTeammateModels([...resolved].flatMap(([name, { settings }]) => settings.model === undefined ? [] : [{ name, model: settings.model }]), availableModels);
 	return resolved;
 }
 
@@ -865,6 +905,7 @@ function applyTeammateSettings(teammate: TeammateState, update: TeammateUpdate, 
 	teammate.model = update.model ?? teammate.model;
 	teammate.thinking = update.thinking ?? teammate.thinking;
 	teammate.extensionPaths = update.extensionPaths ?? teammate.extensionPaths;
+	teammate.piCliArgs = update.piCliArgs ?? teammate.piCliArgs;
 }
 
 /**
@@ -872,14 +913,14 @@ function applyTeammateSettings(teammate: TeammateState, update: TeammateUpdate, 
  * It runs after the deliveries already queued for the teammate, and later deliveries reach the restarted runtime. The teammate keeps its status, including a failed run's error.
  * A teammate without a saved session restarts empty and gets its briefing staged again, as team_resume does.
  */
-function restartWithSettings(team: TeamState, teammate: TeammateState, update: TeammateUpdate): Promise<void> {
+function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate): Promise<void> {
 	const restart = teammate.deliveryQueue.then(async () => {
 		const herdrParentPaneId = teammate.transport === "herdr" ? await validateHerdrAvailability() : undefined;
 		const sessionFile = sessionFileForResume(teammate);
 		const statusBefore = team.statuses.get(teammate.name)!;
 		const stoppedTeams = activeManagedTeams(team, teammate).map((manifest) => ({ name: manifest.name, id: manifest.id }));
 		prepareTeammateStart(teammate, teammate.transport);
-		await startTeammate(team, teammate, [...team.members.keys()], herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined, settings: update });
+		await startTeammate(team, teammate, [...team.members.keys()], herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined, settings });
 		team.statuses.set(teammate.name, statusBefore);
 		persistActiveTeamManifest(team);
 		return { sessionFile, stoppedTeams };
@@ -887,7 +928,7 @@ function restartWithSettings(team: TeamState, teammate: TeammateState, update: T
 	teammate.deliveryQueue = restart.then(() => undefined, () => undefined);
 	return restart.then(async ({ sessionFile, stoppedTeams }) => {
 		if (sessionFile === undefined || teammate.needsBriefing) await kickoffTeammates(team, [teammate], true);
-		await queueDelivery(team, "main", teammate, composeSettingsMessage(describeSettings(update), stoppedTeams), false, false);
+		await queueDelivery(team, "main", teammate, composeSettingsMessage(describeSettings(requested), stoppedTeams), false, false);
 	});
 }
 
@@ -916,7 +957,7 @@ function applyHeldUpdate(team: TeamState, teammate: TeammateState): void {
 	const update = teammate.processRecord!.heldUpdate!;
 	teammate.processRecord!.heldUpdate = undefined;
 	void restartWithSettings(team, teammate, update).then(() => {
-		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) settled, and its held settings update is applied (${describeSettings(update)}). It continues in the same conversation.`);
+		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) settled, and its held settings update is applied (${describeSettings(update.requested)}). It continues in the same conversation.`);
 	}, (error: unknown) => {
 		const errorMessage = error instanceof Error ? error.message : String(error);
 		team.statuses.set(teammate.name, status("error", errorMessage));
@@ -931,6 +972,7 @@ function describeSettings(update: TeammateUpdate): string {
 		update.model !== undefined && `model: ${update.model}`,
 		update.thinking !== undefined && `thinking: ${update.thinking}`,
 		update.extensionPaths !== undefined && `extensions: ${JSON.stringify(update.extensionPaths)}`,
+		update.piCliArgs !== undefined && "Pi CLI options changed",
 	].filter(Boolean).join(", ");
 }
 
@@ -957,6 +999,7 @@ async function attachHerdrTeammate(
 	participants: string[],
 	herdrParentPaneId: string,
 	options: ChildStartOptions,
+	extraArguments: string[],
 ): Promise<void> {
 	const environment = childEnvironmentOverrides(team, teammate, participants);
 	const args = ["pane", "split", "--pane", herdrParentPaneId, "--direction", "right", "--no-focus", "--cwd", team.projectDirectory ?? process.cwd()];
@@ -973,6 +1016,7 @@ async function attachHerdrTeammate(
 		teamLiteExtensionPath,
 		...teammate.extensionPaths.flatMap(extensionPath => ["-e", extensionPath]),
 		...launchSettingArguments(teammate, options),
+		...extraArguments,
 	].map(shellQuote).join(" ");
 	await runCommand("herdr", ["pane", "run", teammate.paneId, command]);
 	appendSpawnLog(team, teammate);
@@ -1009,13 +1053,14 @@ async function startTeammate(
 	startOptions: ChildStartOptions = {},
 ): Promise<void> {
 	startOptions.signal?.throwIfAborted();
+	const { args } = checkedPiCliArgs(teammate, startOptions.settings?.piCliArgs ?? teammate.piCliArgs);
 	// A Pi session has no lock against a second writer, so a restart ends the previous process, or closes its pane, before it starts the next.
 	await stopRpcTeammate(teammate);
 	await closeHerdrPane(teammate);
 	if (startOptions.settings) applyTeammateSettings(teammate, startOptions.settings, startOptions.sessionFile);
 	teammate.processRecord = { id: crypto.randomUUID(), registered: false, stopRequested: false, quitReported: false };
-	if (teammate.transport === "herdr") await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions);
-	else attachRpcTeammate(team, teammate, participants, startOptions);
+	if (teammate.transport === "herdr") await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions, args);
+	else attachRpcTeammate(team, teammate, participants, startOptions, args);
 	await awaitChildRegistration(teammate, startOptions.signal);
 }
 
@@ -1411,18 +1456,24 @@ async function handleCallbackRequest(request: http.IncomingMessage, response: ht
 	}
 }
 
+const piCliArgsGuidance = "When a dedicated tool input param exists for your need, use it over a CLI argument. `piCliArgs` is for when you need something the API doesn't support.";
+
 function teammateSchema(modelGuidance: string) {
 	return Type.Object({
 		name: Type.String({ description: "Teammate name" }),
 		systemPrompt: Type.String({ description: "Individual teammate instructions, delivered in the custom startup briefing" }),
-		model: Type.Optional(Type.String({ description: `Canonical provider/model id. Required without session; otherwise omission restores Pi's settings. ${modelGuidance}` })),
+		model: Type.Optional(Type.String({ description: `Canonical provider/model id. Required without session, unless piCliArgs supplies a model or session. With a session, omission restores Pi's settings. ${modelGuidance}` })),
 		session: Type.Optional(Type.String({ minLength: 1, description: "Stopped, never-teamed Pi session: exact current-project ID (resume or create), or existing absolute JSONL path. Confirm its original process is stopped. Team-owned sessions and pending reminders are refused." })),
 		thinking: Type.Optional(StringEnum(thinkingLevels, { description: "Thinking level. Defaults to xhigh without session; with session, omission restores Pi's settings." })),
 		forkContext: Type.Optional(Type.Boolean({ description: "Start as a fork of your context window rather than fresh. Defaults to false.", default: false })),
 		canManageOwnTeams: Type.Optional(Type.Boolean({ description: "Allow this teammate to create and manage teams of its own. Defaults to false.", default: false })),
 		showOnHerdrPane: Type.Optional(Type.Boolean({ description: "Open a visible Herdr pane for this teammate. Defaults to false.", default: false })),
 		extensionPaths: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true, description: "Trusted extension files or directories to load alongside the team runtime. Use existing absolute paths. Saved for later resume; discovered extensions also load." })),
-	}, { additionalProperties: false, if: { required: ["session"] }, else: { required: ["model"] } });
+		piCliArgs: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: `Extra Pi CLI options, one argument per string. Saved for later restarts. Do not include secrets. ${piCliArgsGuidance}` })),
+	}, { additionalProperties: false, if: { anyOf: [
+		{ required: ["session"] },
+		{ required: ["piCliArgs"], properties: { piCliArgs: { contains: { enum: ["--model", "--session", "--session-id"] } } } },
+	] }, else: { required: ["model"] } });
 }
 
 function teammateUpdateSchema() {
@@ -1431,6 +1482,7 @@ function teammateUpdateSchema() {
 		model: Type.Optional(Type.String({ description: "New canonical provider/model id." })),
 		thinking: Type.Optional(StringEnum(thinkingLevels, { description: "New thinking level." })),
 		extensionPaths: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true, description: "New list of trusted extension files or directories, replacing the saved list. Use existing absolute paths." })),
+		piCliArgs: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: `Replace saved Pi CLI options, one argument per string. Omit to keep them, or pass [] to clear them. Do not include secrets. ${piCliArgsGuidance}` })),
 	}, { additionalProperties: false });
 }
 
@@ -1606,6 +1658,7 @@ export default function (pi: ExtensionAPI) {
 			return { ...reattachment, error: (error as Error).message, remedy: "Start main inside Herdr to reattach it, or run team_resume to bring it back in the background." };
 		}
 		try {
+			for (const member of manifest.members.filter((member) => interrupted.teammates.includes(member.name))) checkedPiCliArgs(member, member.piCliArgs ?? []);
 			await ensureCallbackServer();
 			team = restoreTeamState(owner, pi, parentPiCommand, manifest, claimTeamLease(manifest.id, parentSession.id));
 			team.parentSession = parentSession;
@@ -1699,7 +1752,8 @@ export default function (pi: ExtensionAPI) {
 					signal?.throwIfAborted();
 					const teamName = compactName(params.teamName);
 					const showOnHerdrPanes = Boolean(params.showOnHerdrPanes);
-					const teammateSpecs: Teammate[] = params.teammates.map((teammate) => ({ ...teammate, showOnHerdrPane: params.showOnHerdrPanes ?? teammate.showOnHerdrPane ?? false }));
+					const availableModels = context.modelRegistry.getAvailable();
+					const teammateSpecs = params.teammates.map((teammate) => prepareTeammateDefinition({ ...teammate, showOnHerdrPane: params.showOnHerdrPanes ?? teammate.showOnHerdrPane ?? false }, availableModels));
 					const herdrParentPaneId = showOnHerdrPanes || teammateSpecs.some((teammate) => teammate.showOnHerdrPane) ? await validateHerdrAvailability() : undefined;
 					const rawProjectDirectory = context.sessionManager?.getCwd?.() ?? context.cwd;
 					const projectDirectory = rawProjectDirectory ? canonicalProjectDirectory(rawProjectDirectory) : undefined;
@@ -1709,7 +1763,7 @@ export default function (pi: ExtensionAPI) {
 					if (duplicateNames.length > 0) throw new Error(`Duplicate teammate name(s): ${[...new Set(duplicateNames)].join(", ")}`);
 					if (teammateNames.includes("main")) throw new Error('"main" is reserved');
 
-					validateTeammateModels(teammateSpecs.filter((spec) => spec.model !== undefined) as Array<Teammate & { model: string }>, context.modelRegistry.getAvailable());
+					validateTeammateModels(teammateSpecs.filter((spec) => spec.model !== undefined) as Array<Teammate & { model: string }>, availableModels);
 					const forksContext = teammateSpecs.some((teammate) => Boolean(teammate.forkContext));
 					const mainSessionFile = forksContext ? context.sessionManager.getSessionFile() : undefined;
 					if (forksContext && !mainSessionFile) throw new Error("forkContext requires a saved main session. Use a saved main session or retry with forkContext: false.");
@@ -1941,8 +1995,8 @@ export default function (pi: ExtensionAPI) {
 			name: "team_resume",
 			label: "Team Resume",
 			description: childRuntimeConfig
-				? "Resume all or selected stopped teammates from a current-project team created by your Pi session, optionally changing their model, thinking level or extensions. Already-running teammates remain as they are."
-				: "Resume all or selected stopped teammates from a team in the current project, optionally changing their model, thinking level or extensions. Already-running teammates remain as they are.",
+				? "Resume all or selected stopped teammates from a current-project team created by your Pi session, optionally changing their model, thinking level, extensions or Pi CLI options. Already-running teammates remain as they are."
+				: "Resume all or selected stopped teammates from a team in the current project, optionally changing their model, thinking level, extensions or Pi CLI options. Already-running teammates remain as they are.",
 			renderShell: "self",
 			renderCall: (args, theme, context) => renderTeamToolCall("team_resume", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_resume", result, options, theme, context, undefined, sessionTeammateRoster),
@@ -1969,12 +2023,15 @@ export default function (pi: ExtensionAPI) {
 				if (existingTeam && existingTeam.owner !== owner) {
 					throw new Error(`Team ${manifest.id} is already owned by another main session`);
 				}
-				const updates = params.teammateUpdates ? resolveTeammateUpdates(members, params.teammateUpdates as TeammateUpdate[], context.modelRegistry.getAvailable()) : new Map<string, TeammateUpdate>();
+				const updates = params.teammateUpdates ? resolveTeammateUpdates(members, params.teammateUpdates as TeammateUpdate[], context.modelRegistry.getAvailable()) : new Map<string, PreparedTeammateUpdate>();
 				for (const name of updates.keys()) {
 					if (existingTeam?.members.get(name)?.alive) throw new Error(`Teammate "${name}" is running. Use team_update_teammates to change a live teammate.`);
 					if (!requestedNames.includes(name)) throw new Error(`Teammate "${name}" is not selected for this resume. Add it to teammates, or omit teammates to resume every stopped teammate.`);
 				}
 
+				for (const member of members.filter((member) => requestedNames.includes(member.name) && !existingTeam?.members.get(member.name)?.alive && !updates.has(member.name))) {
+					checkedPiCliArgs(member, member.piCliArgs ?? []);
+				}
 				let team = existingTeam;
 				if (!team) {
 					const mainSessionId = context.sessionManager?.getSessionId?.();
@@ -2014,7 +2071,7 @@ export default function (pi: ExtensionAPI) {
 							sessionFile,
 							restartEmpty: sessionFile === undefined,
 							signal,
-							settings: updates.get(teammate.name),
+							settings: updates.get(teammate.name)?.settings,
 						});
 						team.statuses.set(teammate.name, status("idle", "Resumed"));
 					}
@@ -2075,7 +2132,8 @@ export default function (pi: ExtensionAPI) {
 					throw new Error(`team_add_teammates requires a running team owned by this main session: ${params.team}`);
 				}
 
-				const teammateSpecs = params.teammates as Teammate[];
+				const availableModels = context.modelRegistry.getAvailable();
+				const teammateSpecs = params.teammates.map((teammate) => prepareTeammateDefinition(teammate, availableModels));
 				const herdrParentPaneId = teammateSpecs.some((teammate) => teammate.showOnHerdrPane) ? await validateHerdrAvailability() : undefined;
 				const teammateNames = teammateSpecs.map((teammate) => compactName(teammate.name));
 				const duplicateNames = teammateNames.filter(
@@ -2085,7 +2143,7 @@ export default function (pi: ExtensionAPI) {
 					throw new Error(`Duplicate teammate name(s): ${[...new Set(duplicateNames)].join(", ")}`);
 				}
 				if (teammateNames.includes("main")) throw new Error('"main" is reserved');
-				validateTeammateModels(teammateSpecs.filter((spec) => spec.model !== undefined) as Array<Teammate & { model: string }>, context.modelRegistry.getAvailable());
+				validateTeammateModels(teammateSpecs.filter((spec) => spec.model !== undefined) as Array<Teammate & { model: string }>, availableModels);
 
 				const forksContext = teammateSpecs.some((teammate) => Boolean(teammate.forkContext));
 				const mainSessionFile = forksContext ? context.sessionManager.getSessionFile() : undefined;
@@ -2145,7 +2203,7 @@ export default function (pi: ExtensionAPI) {
 		defineTool({
 			name: "team_update_teammates",
 			label: "Team Update",
-			description: "Change the model, thinking level or extensions of live teammates in a team you own. Each keeps its conversation and identity. An idle teammate restarts on its own session at once; a busy one keeps working and is updated when its run settles. A managing teammate is never held: while it works or any of its own teammates work, the call fails and says what to ask it. Use team_resume to change stopped teammates.",
+			description: "Change the model, thinking level, extensions or Pi CLI options of live teammates in a team you own. Each keeps its conversation and identity. An idle teammate restarts on its own session at once; a busy one keeps working and is updated when its run settles. A managing teammate is never held: while it works or any of its own teammates work, the call fails and says what to ask it. Use team_resume to change stopped teammates.",
 			renderShell: "self",
 			renderCall: (args, theme, context) => renderTeamToolCall("team_update_teammates", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_update_teammates", result, options, theme, context, undefined, sessionTeammateRoster),
@@ -2159,7 +2217,11 @@ export default function (pi: ExtensionAPI) {
 				const stoppedTeam = ownsSelectedTeam ? undefined : resolveTeamIdentifier(resumableTeamManifests(context, "team_update_teammates").filter((manifest) => manifest.state === "dormant"), params.team!);
 				if (stoppedTeam) throw new Error(`Team "${stoppedTeam.name}" (team ID: ${stoppedTeam.id}) is stopped. Use team_resume with teammateUpdates to change its teammates as they resume.`);
 				const team = resolveTeam(owner, params.team);
-				const updates = resolveTeammateUpdates([...team.members.values()].filter((teammate) => teammate.sessionId).map(teammateReference), params.teammates as TeammateUpdate[], context.modelRegistry.getAvailable());
+				const members = [...team.members.values()].filter((teammate) => teammate.sessionId).map((teammate) => ({
+					...teammateReference(teammate), canManageOwnTeams: teammate.canManageOwnTeams,
+					piCliArgs: teammate.piCliArgs, heldUpdate: teammate.processRecord?.heldUpdate?.requested,
+				}));
+				const updates = resolveTeammateUpdates(members, params.teammates as TeammateUpdate[], context.modelRegistry.getAvailable());
 				const targets = [...updates.keys()].map((name) => team.members.get(name)!);
 				for (const teammate of targets) {
 					if (!teammate.alive) throw new Error(`Teammate "${teammate.name}" is stopped. Use team_resume with teammateUpdates to change its settings as it resumes.`);
@@ -2171,13 +2233,13 @@ export default function (pi: ExtensionAPI) {
 				const held = new Set<TeammateState>();
 				for (const teammate of targets) {
 					const record = teammate.processRecord!;
-					const update = { ...record.heldUpdate, ...updates.get(teammate.name)! };
+					const update = updates.get(teammate.name)!;
 					if (teammateSummary(teammate).active && !params.interrupt) {
 						record.heldUpdate = update;
 						held.add(teammate);
 						continue;
 					}
-					if (teammateSummary(teammate).active) await queueDelivery(team, "main", teammate, interruptForUpdateNotice(update), true, false);
+					if (teammateSummary(teammate).active) await queueDelivery(team, "main", teammate, interruptForUpdateNotice(update.requested), true, false);
 					record.heldUpdate = undefined;
 					await restartWithSettings(team, teammate, update);
 				}
@@ -2385,7 +2447,7 @@ export default function (pi: ExtensionAPI) {
 				const stoppedContext = [...team.members.values()].map(agentContext);
 				const droppedUpdates = [...team.members.values()].flatMap((teammate) => {
 					const heldUpdate = teammate.processRecord?.heldUpdate;
-					return heldUpdate ? [{ ...teammateReference(teammate), settings: describeSettings(heldUpdate) }] : [];
+					return heldUpdate ? [{ ...teammateReference(teammate), settings: describeSettings(heldUpdate.requested) }] : [];
 				});
 				const errors = await shutdownTeam(team);
 				closeCallbackServerIfUnused();
