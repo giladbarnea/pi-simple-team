@@ -41,6 +41,11 @@ async function run() {
 		const runner = spawn(process.execPath, [__filename, "terminal", paneId, command], { detached: true, stdio: "ignore" });
 		runner.unref();
 	}
+	if (action === "read") {
+		assert.deepEqual(process.argv.slice(5), ["--source", "recent-unwrapped", "--lines", "20", "--format", "text"]);
+		const output = fs.readFileSync(path.join(pane(paneId), "terminal.log"), "utf8");
+		return process.stdout.write(output.trimEnd().split(/\r?\n/).slice(-20).join("\n"));
+	}
 	if (action === "close") {
 		const directory = pane(paneId);
 		const closed = path.join(directory, "closed");

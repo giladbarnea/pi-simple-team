@@ -6,6 +6,7 @@ import http from "node:http";
 import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { useModelNames } from "./model-names.ts";
@@ -827,7 +828,17 @@ function launchSessionArguments(team: Pick<TeamState, "mainSessionFile">, teamma
 	return [];
 }
 
-function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions, extraArguments: string[]): void {
+const startupOutputLines = 20;
+const startupOutputBytes = 2_048;
+
+/** @example withStartupOutput(new Error("Pi exited"), "Error: load failed\n").message // "Pi exited\n\nPi startup output:\nError: load failed" */
+function withStartupOutput(error: Error, output: string): Error {
+	const lines = stripVTControlCharacters(output).trimEnd().split(/\r?\n/).slice(-startupOutputLines);
+	const tail = Buffer.from(lines.join("\n")).subarray(-startupOutputBytes).toString("utf8").replace(/^\uFFFD+/, "").trim();
+	return tail ? new Error(`${error.message}\n\nPi startup output:\n${tail}`, { cause: error }) : error;
+}
+
+function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions, extraArguments: string[]): () => string {
 	const args = [
 		"--mode",
 		"rpc",
@@ -847,21 +858,30 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 	});
 	const record = teammate.processRecord!;
 	const rejectReady = teammate.rejectReady;
+	let startupStderr = Buffer.alloc(0);
+	const readStartupStderr = (): string => startupStderr.toString("utf8");
 	teammate.process = proc;
 	teammate.alive = true;
 
-	proc.stderr?.on("data", (chunk: Buffer | string) => {
-		const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
-		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "stderr", summary: preview(text) });
+	proc.stderr?.on("data", (chunk: Buffer) => {
+		if (!record.registered) {
+			const recent = chunk.subarray(-startupOutputBytes);
+			startupStderr = Buffer.concat([startupStderr.subarray(Math.max(0, startupStderr.length + recent.length - startupOutputBytes)), recent]);
+		}
+		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "stderr", summary: preview(chunk.toString("utf8")) });
+	});
+	// Unlike exit, close waits for the child's stderr pipe to drain.
+	proc.once("close", (code, signal) => {
+		if (!record.registered) rejectReady?.(withStartupOutput(new Error(`${teammate.name} exited (code=${code}, signal=${signal})`), readStartupStderr()));
 	});
 	proc.on("exit", (code, signal) => {
 		teammate.alive = false;
-		rejectReady?.(new Error(`${teammate.name} exited (code=${code}, signal=${signal})`));
 		team.statuses.set(teammate.name, status("stopped", `Exited code=${code} signal=${signal}`));
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: `exited (code=${code}, signal=${signal})`, details: { code, signal } });
 		if (isUnexpectedExit(record, code, signal)) scheduleEndNotice(team, teammate, "exited", `exited (code=${code}, signal=${signal})`, "Code 143 or 129 means its Pi shut down after SIGTERM or SIGHUP. Check team_log for its last stderr lines. Use team_resume to restart it.");
 	});
 	appendSpawnLog(team, teammate);
+	return readStartupStderr;
 }
 
 interface PreparedTeammateUpdate {
@@ -1022,22 +1042,36 @@ async function attachHerdrTeammate(
 	appendSpawnLog(team, teammate);
 }
 
+async function readHerdrStartupErrors(paneId: string): Promise<string> {
+	try {
+		const { stdout } = await runCommand("herdr", ["pane", "read", paneId, "--source", "recent-unwrapped", "--lines", String(startupOutputLines), "--format", "text"], 2_000);
+		// A pane mixes Pi's output with shell prompts and command echo. Only surface Pi-style diagnostic lines.
+		const diagnostics = stripVTControlCharacters(stdout).split(/\r?\n/).filter((line) => /^(Error|Warning|Hint): /.test(line));
+		return diagnostics.some((line) => line.startsWith("Error: ")) ? diagnostics.join("\n") : "";
+	} catch {
+		// The pane may have closed or the Herdr server may be unavailable. Keep the original timeout.
+		return "";
+	}
+}
+
 /** Every child registers its delivery runtime through the parent callback; startup completes only after registration. */
-async function awaitChildRegistration(teammate: TeammateState, signal?: AbortSignal): Promise<void> {
+async function awaitChildRegistration(teammate: TeammateState, readStartupOutput: () => string | Promise<string>, signal?: AbortSignal): Promise<void> {
 	signal?.throwIfAborted();
+	const timeoutError = new Error(`Timed out waiting for teammate ${teammate.name} to register`);
 	let readinessTimeout: ReturnType<typeof setTimeout> | undefined;
 	let onAbort: (() => void) | undefined;
 	try {
 		await Promise.race([
 			teammate.ready!,
 			new Promise<never>((_, reject) => {
-				readinessTimeout = setTimeout(() => reject(new Error(`Timed out waiting for teammate ${teammate.name} to register`)), 30_000);
+				readinessTimeout = setTimeout(() => reject(timeoutError), 30_000);
 				onAbort = () => reject(signal!.reason);
 				signal?.addEventListener("abort", onAbort, { once: true });
 			}),
 		]);
 	} catch (error) {
 		teammate.rejectReady?.(error instanceof Error ? error : new Error(String(error)));
+		if (error === timeoutError) throw withStartupOutput(timeoutError, await readStartupOutput());
 		throw error;
 	} finally {
 		if (readinessTimeout) clearTimeout(readinessTimeout);
@@ -1059,9 +1093,14 @@ async function startTeammate(
 	await closeHerdrPane(teammate);
 	if (startOptions.settings) applyTeammateSettings(teammate, startOptions.settings, startOptions.sessionFile);
 	teammate.processRecord = { id: crypto.randomUUID(), registered: false, stopRequested: false, quitReported: false };
-	if (teammate.transport === "herdr") await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions, args);
-	else attachRpcTeammate(team, teammate, participants, startOptions, args);
-	await awaitChildRegistration(teammate, startOptions.signal);
+	if (teammate.transport === "herdr") {
+		await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions, args);
+		const paneId = teammate.paneId!;
+		await awaitChildRegistration(teammate, () => readHerdrStartupErrors(paneId), startOptions.signal);
+		return;
+	}
+	const readStartupStderr = attachRpcTeammate(team, teammate, participants, startOptions, args);
+	await awaitChildRegistration(teammate, readStartupStderr, startOptions.signal);
 }
 
 function manifestMemberFromTeammate(teammate: TeammateState): TeamManifestMember {

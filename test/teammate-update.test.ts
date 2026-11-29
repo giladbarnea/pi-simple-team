@@ -216,6 +216,34 @@ const realPi = describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1");
 
 for (const transport of ["RPC", "Herdr"] as const) {
 	const herdr = transport === "Herdr";
+	for (const loadPhase of ["module", "factory"] as const) {
+		for (const option of ["extensionPaths", "piCliArgs"] as const) {
+			test.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1" || (herdr && process.platform !== "linux"))(`startup error tail: ${transport} ${loadPhase} via ${option}`, async () => {
+				await withMain(async (main, directory) => {
+					const marker = `SYNTHETIC_${loadPhase.toUpperCase()}_FAILURE`;
+					const write = `process.stderr.write("STALE_STARTUP_LINE\\n" + ("Error: " + "x".repeat(80) + "\\n").repeat(35));\nwriteSync(1, "TEE_STDOUT_NOT_STARTUP_ERROR\\n");\n`;
+					const failure = `${write}throw new Error(${JSON.stringify(marker)});`;
+					const extension = path.join(directory, "throw-at-load.ts");
+					const body = loadPhase === "module" ? `${failure}\nexport default () => {};` : `export default () => { ${failure} };`;
+					fs.writeFileSync(extension, `import { writeSync } from "node:fs";\n${body}`);
+					const options = option === "extensionPaths" ? { extensionPaths: [extension] } : { piCliArgs: ["-e", extension] };
+					await assert.rejects(main.spawn(true, [{ name: "x", showOnHerdrPane: herdr, ...options }]), (error: Error) => {
+						assert.match(error.message, herdr ? /Timed out waiting for teammate x to register/ : /x exited \(code=1, signal=null\)/);
+						assert.match(error.message, new RegExp(`Failed to load extension[^\\n]*${marker}`), "The tool error needs Pi's own diagnostic, not just exit or timeout.");
+						const tail = error.message.split("\n\nPi startup output:\n")[1]!;
+						assert.ok(Buffer.byteLength(tail) <= 2048 && tail.split("\n").length <= 20, "The diagnostic must be bounded by both size and line count.");
+						assert.doesNotMatch(tail, /STALE_STARTUP_LINE|TEE_STDOUT_NOT_STARTUP_ERROR/);
+						return true;
+					});
+					assert.deepEqual((await main.execute("team_list", { includeDormantTeams: true })).details.teams, [], "Failed starts must still roll back the team.");
+				}, herdr);
+			}, 45_000);
+		}
+	}
+}
+
+for (const transport of ["RPC", "Herdr"] as const) {
+	const herdr = transport === "Herdr";
 	test.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1" || (herdr && process.platform !== "linux"))(`piCliArgs: ${transport} preserves each teammate's loadout through explicit and automatic restarts`, async () => {
 		await withMain(async (main, directory) => {
 			const inbox = "plannotator_inbox";
