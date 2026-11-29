@@ -51,7 +51,9 @@ Herdr creates a pane through `pane split`, labels it, then starts the parent Pi 
 
 RPC and Herdr children start the same Pi as main. A Bun standalone Pi runs its own executable. Otherwise children start the CLI script of the Pi package that loaded the extension, whose `env node` shebang finds the runtime at each start. `process.argv[1]` is not Pi in a Bun standalone executable or an SDK host, so only its Bun embedded-entry marker is read.
 
-Child Pi processes load discovered extensions like a plain `pi` launch, and explicitly load `pi-simple-team` plus saved `extensionPaths`. RPC and Herdr use the same paths. `PI_SIMPLE_TEAM_RUNTIME_PATH` names the explicit `pi-simple-team`, so a discovered copy at another path registers nothing.
+Unless discovery is disabled, child Pi processes load discovered extensions like a plain `pi` launch. Both transports explicitly load `pi-simple-team` and the saved `extensionPaths`. `PI_SIMPLE_TEAM_RUNTIME_PATH` names the explicit `pi-simple-team`, so a discovered copy at another path registers nothing.
+
+`validatePiCliArgs` checks token shape, dedicated-input conflicts, and the [launch and team-tool rules](ARCHITECTURE.md#cli-options-stay-with-the-teammate) at tool intake, before session reservation or a restart. A later launch checks saved arguments again. Simple Team converts accepted model, thinking, and session flags into its own settings or attachment handling. Both transports append the remaining tokens to the launch command in order, with Herdr quoting each token. Nonempty `piCliArgs` appear in full teammate records and the v2 manifest beside `extensionPaths`. A settings notice says that the Pi CLI options changed without repeating their values.
 
 A normal child stops registration after the parent-team tools. An managing child continues through manager registration in the same extension runtime.
 

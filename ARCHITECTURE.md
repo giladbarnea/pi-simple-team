@@ -39,7 +39,7 @@ A team ID has this form:
 
 The manifest stores the team ID, display name, canonical project directory, prompts, transport settings, member session identities, and each member's team-management capability. It also stores lifecycle timestamps and whether each session file has ever materialized.
 
-Version-2 manifests store the current teammate fields directly: `systemPrompt`, `forkContext`, `canManageOwnTeams`, `teammateId`, optional `extensionPaths`, and the last reported runtime facts: `model`, `thinking`, and `contextPercent`. The new directory separates the current format from old manifests. There are no old-name aliases or storage adapters. Pi session files remain untouched. A `teammateId` is the Pi session ID.
+Version-2 manifests store the current teammate fields directly: `systemPrompt`, `forkContext`, `canManageOwnTeams`, `teammateId`, optional `extensionPaths` and `piCliArgs`, and the last reported runtime facts: `model`, `thinking`, and `contextPercent`. The new directory separates the current format from old manifests. There are no old-name aliases or storage adapters. Pi session files remain untouched. A `teammateId` is the Pi session ID.
 
 `team_list` reads only manifests whose canonical project directory matches the current project. Symlinked paths resolve to the same project. A manifest that fails validation never blocks work: other projects ignore it, and `team_list` in its own project reports it under `unreadableManifests`. It still holds its team ID: `team_spawn` refuses any team ID whose manifest file exists, readable or not.
 
@@ -136,6 +136,14 @@ The child reports the latest assistant response, tool result, or model-attribute
 With `startIdle: true`, the runtime records the briefing through `pi.sendMessage` with `triggerTurn: false`, even without new instructions. A later ordinary message starts work using that context. Already-running members receive no resume briefing.
 
 Resume returns full records for every teammate, including already-live and still-stopped teammates, plus whole-team status. Only actually resumed teammates have `contextRestored`. `alreadyActiveTeammates` identifies pre-existing live teammates that have work at return time, including when `startIdle` is true.
+
+## CLI options stay with the teammate
+
+Use a dedicated tool input when one exists. `piCliArgs` covers options the tool API does not otherwise support. Spawn and add accept it on each teammate, as one argument per string. Resume and live update replace the saved list, keep it when omitted, or clear it with `[]`. The list lives beside `extensionPaths` in the v2 manifest and survives automatic reattachment. A manifest without it means no extra options.
+
+Simple Team rejects `--mode`, `--print`/`-p`, `--no-session`, `--fork`, `--continue`/`-c`, `--resume`/`-r`, `--session-dir`, `--export`, `--list-models`, `--help`/`-h`, and `--version`/`-v` because they take over launch or attachment. It rejects `--api-key` because the list is saved. `--model` and `--thinking` cannot duplicate their dedicated inputs, and `--provider` cannot accompany a provider-qualified `model` input. `--session` and `--session-id` select a session only on spawn or add, and cannot accompany the `session` input. `--models` is allowed, and `-e`/`--extension` adds to `extensionPaths`.
+
+The tool guard also refuses `--no-tools`/`-nt` and checks every occurrence of `--tools`/`-t` and `--exclude-tools`/`-xt`. An allowlist must include every required team tool, and an exclusion list must not match any. Both accept Pi's `*` patterns. Modifiers use exact names and cannot remove a required tool or mix with plain entries. Managing teammates also need the team lifecycle and inspection tools. `--no-builtin-tools` is allowed because the team tools come from the extension.
 
 ## Session materialization controls resume behavior
 
