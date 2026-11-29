@@ -251,7 +251,11 @@ server.listen(0, "127.0.0.1", async () => {
 process.on("SIGTERM", async () => {
   record({ type: "sigterm", member: process.env.PI_SIMPLE_TEAM_MEMBER });
   if (lingering) return;
-  if (process.env.PI_SIMPLE_TEAM_TEST_QUIT_ON_SIGTERM_MEMBER === process.env.PI_SIMPLE_TEAM_MEMBER) { await parent("event", { event: { type: "session_shutdown", reason: "quit", signal: "SIGTERM" } }); process.exit(0); }
+  if (process.env.PI_SIMPLE_TEAM_TEST_QUIT_ON_SIGTERM_MEMBER === process.env.PI_SIMPLE_TEAM_MEMBER) {
+    await parent("event", { event: { type: "session_shutdown", reason: "quit", signal: "SIGTERM" } });
+    record({ type: "quit_acknowledged", member: process.env.PI_SIMPLE_TEAM_MEMBER });
+    process.exit(0);
+  }
   if (process.env.PI_SIMPLE_TEAM_TEST_SLOW_STOP_MEMBER === process.env.PI_SIMPLE_TEAM_MEMBER) { setTimeout(() => process.exit(0), 5000); return; }
   server.close(() => process.exit(0));
 });
@@ -326,6 +330,17 @@ if (args[0] === "pane" && args[1] === "close") {
     if (!line) continue;
     const child = JSON.parse(line);
     if (child.paneId === paneId) { try { process.kill(-child.pid, "SIGTERM"); } catch {} }
+  }
+  if (paneId === "fake-pane-1" && process.env.PI_SIMPLE_TEAM_TEST_STARTUP_RACE) {
+    const eventsPath = process.env.PI_SIMPLE_TEAM_TEST_HERDR_EVENTS;
+    const quit = () => fs.readFileSync(eventsPath, "utf8").includes('"type":"quit_acknowledged"');
+    const deadline = Date.now() + 2000;
+    (async () => {
+      while (!quit() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
+      if (!quit()) { process.stderr.write("original Pi did not acknowledge quit"); process.exit(1); }
+      process.stdout.write(JSON.stringify({ result: { type: "ok" } }));
+    })();
+    return;
   }
   if (process.env.PI_SIMPLE_TEAM_TEST_HERDR_PANE_NOT_FOUND === paneId) {
     process.stderr.write(JSON.stringify({ error: { code: "pane_not_found", message: "pane " + paneId + " not found" }, id: "cli:pane:close" }));
@@ -2299,7 +2314,10 @@ describe("settings rollback", () => {
 		}
 	});
 
-	test("a timeout fences a late registration while Herdr is still collecting the diagnostic", async () => {
+	test.each([
+		["a timeout fences a late registration while Herdr is still collecting the diagnostic", false],
+		["a competing resume cannot start while Herdr is still collecting the failed update diagnostic", true],
+	] as const)("%s", async (_title, competingResume) => {
 		const fake = installFakeCommands();
 		const host = new ExtensionHost();
 		const routes = { "/child": Promise.withResolvers<Response>(), "/read": Promise.withResolvers<Response>() };
@@ -2312,7 +2330,10 @@ describe("settings rollback", () => {
 				return routes[route].promise;
 			},
 		});
-		const restoreEnvironment = useEnvironment({ PI_SIMPLE_TEAM_TEST_STARTUP_RACE: `http://127.0.0.1:${gate.port}` });
+		const restoreEnvironment = useEnvironment({
+			PI_SIMPLE_TEAM_TEST_STARTUP_RACE: `http://127.0.0.1:${gate.port}`,
+			PI_SIMPLE_TEAM_TEST_QUIT_ON_SIGTERM_MEMBER: "x",
+		});
 		const setTimer = globalThis.setTimeout;
 		const clearTimer = globalThis.clearTimeout;
 		const deadlines = new Map<ReturnType<typeof setTimeout>, () => void>();
@@ -2342,6 +2363,26 @@ describe("settings rollback", () => {
 			const event = () => lines(fake.eventsPath).find((entry) => entry.type === "register_error");
 			await waitFor(() => Boolean(event()) || lines(fake.eventsPath).filter(({ type }) => type === "ready").length === 2);
 			assert.match(String(event()?.error), /restarted.*no longer that teammate/);
+			if (competingResume) {
+				const launches = () => lines(fake.eventsPath).filter(({ type }) => type === "pi_start");
+				const expectedLaunches = launches().length;
+				const initialSettings = SessionManager.open(sessionFile).buildSessionContext().thinkingLevel;
+				let outcome: string | undefined;
+				const overlapping = host.execute("team_resume", {
+					team, teammates: ["x"], startIdle: true, teammateUpdates: [{ teammate: "x", piCliArgs: [], thinking: "high" }],
+				}).then(() => { outcome = "accepted"; }, (error: Error) => { outcome = error.message; });
+				await waitFor(() => outcome !== undefined || lines(fake.eventsPath).filter(({ type }) => type === "ready").length === 2);
+				const newLaunches = launches().slice(expectedLaunches);
+				const thinkingDuringRead = SessionManager.open(sessionFile).buildSessionContext().thinkingLevel;
+				const registeredDuringRead = lines(fake.eventsPath).filter(({ type }) => type === "ready").length === 2;
+				routes["/read"].resolve(new Response());
+				await update;
+				await overlapping;
+				assert.deepEqual(newLaunches.map(({ member }) => member), [],
+					`Competing resume must not launch: registered=${registeredDuringRead}, result=${outcome}, manifest live=${manifest().members[0]!.live}`);
+				assert.equal(thinkingDuringRead, initialSettings, "Competing resume must not write to the conversation.");
+				assert.match(outcome!, /Teammate "x" has a settings update in progress/);
+			}
 			routes["/read"].resolve(new Response());
 			await update;
 			assert.deepEqual(lines(fake.logPath).filter(({ type }) => type === "close").map(({ paneId }) => paneId), ["fake-pane-1", "fake-pane-2"]);

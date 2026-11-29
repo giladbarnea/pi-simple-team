@@ -95,6 +95,7 @@ interface TeammateState {
 	processRecord?: ProcessRecord;
 	paneId?: string;
 	deliveryUrl?: string;
+	lifecycleStart?: "settings update" | "resume";
 	ready?: Promise<void>;
 	resolveReady?: () => void;
 	rejectReady?: (error: Error) => void;
@@ -947,12 +948,18 @@ function applyTeammateSettings(teammate: TeammateState, update: TeammateUpdate, 
 	teammate.piCliArgs = update.piCliArgs ?? teammate.piCliArgs;
 }
 
+function requireNoLifecycleStart(teammate: TeammateState): void {
+	if (teammate.lifecycleStart) throw new Error(`Teammate "${teammate.name}" has a ${teammate.lifecycleStart} in progress. Retry after it finishes.`);
+}
+
 /**
  * Restarts a live teammate on its own session with new settings, through the start path that ends its previous process or pane first.
  * It runs after the deliveries already queued for the teammate, and later deliveries reach the restarted runtime. The teammate keeps its status, including a failed run's error.
  * A teammate without a saved session restarts empty and gets its briefing staged again, as team_resume does.
  */
-function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate, liveUpdate: NonNullable<ChildStartOptions["liveUpdate"]> = "immediate"): Promise<void> {
+async function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate, liveUpdate: NonNullable<ChildStartOptions["liveUpdate"]> = "immediate"): Promise<void> {
+	requireNoLifecycleStart(teammate);
+	teammate.lifecycleStart = "settings update";
 	const restart = teammate.deliveryQueue.then(async () => {
 		const herdrParentPaneId = teammate.transport === "herdr" ? await validateHerdrAvailability() : undefined;
 		const sessionFile = sessionFileForResume(teammate);
@@ -965,10 +972,13 @@ function restartWithSettings(team: TeamState, teammate: TeammateState, { request
 		return { sessionFile, stoppedTeams };
 	});
 	teammate.deliveryQueue = restart.then(() => undefined, () => undefined);
-	return restart.then(async ({ sessionFile, stoppedTeams }) => {
+	try {
+		const { sessionFile, stoppedTeams } = await restart;
 		if (sessionFile === undefined || teammate.needsBriefing) await kickoffTeammates(team, [teammate], true);
 		await queueDelivery(team, "main", teammate, composeSettingsMessage(describeSettings(requested), stoppedTeams), false, false);
-	});
+	} finally {
+		teammate.lifecycleStart = undefined;
+	}
 }
 
 /** Whether a living process of this session holds the team's lease. Another main that resumed the team holds it under its own session. */
@@ -2132,6 +2142,7 @@ export default function (pi: ExtensionAPI) {
 				if (existingTeam && existingTeam.owner !== owner) {
 					throw new Error(`Team ${manifest.id} is already owned by another main session`);
 				}
+				if (existingTeam) requestedNames.forEach((name) => requireNoLifecycleStart(existingTeam.members.get(name)!));
 				const updates = params.teammateUpdates ? resolveTeammateUpdates(members, params.teammateUpdates as TeammateUpdate[], context.modelRegistry.getAvailable()) : new Map<string, PreparedTeammateUpdate>();
 				for (const name of updates.keys()) {
 					if (existingTeam?.members.get(name)?.alive) throw new Error(`Teammate "${name}" is running. Use team_update_teammates to change a live teammate.`);
@@ -2173,6 +2184,8 @@ export default function (pi: ExtensionAPI) {
 				const participantNames = [...team.members.keys()];
 				sessionTeammateRoster.push(...participantNames.filter((name) => !sessionTeammateRoster.includes(name)));
 
+				// Reserve the whole batch before registration of any one member yields.
+				for (const { teammate } of starts) teammate.lifecycleStart = "resume";
 				try {
 					for (const { teammate, sessionFile } of starts) {
 						prepareTeammateStart(teammate, showOnHerdrPanes ? "herdr" : "rpc");
@@ -2202,6 +2215,8 @@ export default function (pi: ExtensionAPI) {
 						team.statuses.set(teammate.name, status("stopped", "Resume failed"));
 					}
 					throw error;
+				} finally {
+					for (const { teammate } of starts) teammate.lifecycleStart = undefined;
 				}
 
 				await kickoffTeammates(team, starts.map(({ teammate }) => teammate), Boolean(params.startIdle), { instructions: params.resumptionPrompt, emptyRestarts: starts.filter(({ sessionFile }) => sessionFile === undefined).map(({ teammate }) => teammate), settings: updates });
@@ -2333,6 +2348,7 @@ export default function (pi: ExtensionAPI) {
 				const updates = resolveTeammateUpdates(members, params.teammates as TeammateUpdate[], context.modelRegistry.getAvailable());
 				const targets = [...updates.keys()].map((name) => team.members.get(name)!);
 				for (const teammate of targets) {
+					requireNoLifecycleStart(teammate);
 					if (!teammate.alive) throw new Error(`Teammate "${teammate.name}" is stopped. Use team_resume with teammateUpdates to change its settings as it resumes.`);
 					const workingTeammates = activeManagedTeammates(team, teammate);
 					if (workingTeammates.length > 0) throw new Error(`Teammate "${teammate.name}" has active teammates: ${workingTeammates.join(", ")}. Ask it to soft-pause them, because you want to reload its process without cutting them off. Once it reports them all idle, call team_update_teammates again.`);
@@ -2341,6 +2357,7 @@ export default function (pi: ExtensionAPI) {
 
 				const held = new Set<TeammateState>();
 				for (const teammate of targets) {
+					requireNoLifecycleStart(teammate);
 					const record = teammate.processRecord!;
 					const update = updates.get(teammate.name)!;
 					if (teammateSummary(teammate).active && !params.interrupt) {
