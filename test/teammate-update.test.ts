@@ -4,10 +4,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, test } from "bun:test";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { childToolNames } from "../child-tools.ts";
 import teamExtension from "../index.ts";
-import { canonicalProjectDirectory, claimTeamLease, writeTeamManifest } from "../team-registry.ts";
+import { canonicalProjectDirectory, claimTeamLease, listTeamManifests, writeTeamManifest } from "../team-registry.ts";
 import { loadAsBunStandalonePi, useEnvironment } from "./pi-launch.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -363,6 +363,138 @@ for (const transport of ["RPC", "Herdr"] as const) {
 		}, herdr);
 	}, 90_000);
 }
+
+const rollbackRemedy = "Previous settings restored. The teammate is stopped. Use team_resume without teammateUpdates to restart it.";
+const rollbackStatus = { word: "stopped", phrase: "Settings update failed to start" };
+const fatalUpdateMarker = "SYNTHETIC_FATAL_UPDATE";
+
+function writeFatalUpdate(directory: string): { extensionPath: string; processIdFile: string } {
+	const extensionPath = path.join(directory, "fatal-update.ts");
+	const processIdFile = path.join(directory, "failed-update.pid");
+	fs.writeFileSync(extensionPath, `import { writeFileSync } from "node:fs";
+export default () => {
+	writeFileSync(${JSON.stringify(processIdFile)}, String(process.pid));
+	throw new Error(${JSON.stringify(fatalUpdateMarker)});
+};\n`);
+	return { extensionPath, processIdFile };
+}
+
+function assertRollbackMessage(message: string, herdr: boolean, held = false): void {
+	const theUpdate = held ? "The held settings update" : "The settings update";
+	const [header, cause] = message.split("\n");
+	assert.equal(header, `${theUpdate} for teammate "x" on team "update" (team ID: update-main-update) failed before the new Pi registered.`);
+	assert.equal(cause, herdr ? "Cause: Timed out waiting for teammate x to register" : "Cause: x exited (code=1, signal=null)");
+	assert.match(message, new RegExp(`\\n\\nPi startup output:\\nError: Failed to load extension[^\\n]*${fatalUpdateMarker}`));
+	assert.equal(message.split("\n").at(-1), rollbackRemedy);
+}
+
+async function plainResume(main: Main, prompt: string, herdr: boolean): Promise<ModelRequest> {
+	const before = main.requestsFor("x").length;
+	await main.execute("team_resume", { team: teamName, teammates: ["x"], resumptionPrompt: prompt, ...(herdr ? { showOnHerdrPanes: true } : {}) }).catch((error: Error) => {
+		assert.fail(`Plain team_resume must not repeat the failed update settings: ${error.message}`);
+	});
+	await main.waitFor("the resumed turn and settlement", async () => main.requestsFor("x").length === before + 1 && !(await main.listed()).active);
+	const request = main.requestsFor("x").at(-1)!;
+	assert.deepEqual([request.model, request.reasoning_effort], ["a", "low"], "The resumed request must run on the previous model and thinking level.");
+	assert.match(conversationText(request), /Answer\.[\s\S]*Done\./, "Plain resume must continue the saved conversation.");
+	assert.ok(conversationText(request).includes(prompt));
+	assert.doesNotMatch(conversationText(request), /Main changed your configuration/);
+	return request;
+}
+
+for (const transport of ["RPC", "Herdr"] as const) {
+	const herdr = transport === "Herdr";
+	test.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1" || (herdr && process.platform !== "linux"))(`settings rollback: plain ${transport} resume after a fatal update`, async () => {
+		await withMain(async (main, directory) => {
+			const oldTool = writeToolExtension(directory, "old_loadout");
+			const excluded = writeToolExtension(directory, "unused_loadout");
+			const newTool = writeToolExtension(directory, "new_loadout");
+			const oldSettings = { model: "local/a", thinking: "low", extensionPaths: [oldTool, excluded], piCliArgs: ["--exclude-tools", "unused_loadout"] };
+			const fatal = writeFatalUpdate(directory);
+			await main.spawn(false, [{ name: "x", showOnHerdrPane: herdr, ...oldSettings }]);
+			const { sessionBytes, teammate: original } = (await finishFirstTurns(main)).get("x")!;
+			const initialTools = declaredTools(main.requestsFor("x")[0]!).sort();
+			assert.ok(initialTools.includes("old_loadout") && !initialTools.includes("unused_loadout"));
+			const updateError = await main.execute("team_update_teammates", { teammates: [{
+				teammate: "x", model: "local/b", thinking: "high",
+				extensionPaths: herdr ? [newTool] : [newTool, fatal.extensionPath],
+				piCliArgs: herdr ? ["-e", fatal.extensionPath] : ["--no-builtin-tools"],
+			}] }).then(() => assert.fail("The fatal extension must stop the new Pi before it registers."), (error: Error) => error.message);
+			assert.match(updateError, new RegExp(fatalUpdateMarker), "The failure must come from loading the extension, not Simple Team preflight.");
+			const failedProcessId = Number(fs.readFileSync(fatal.processIdFile, "utf8"));
+			assert.throws(() => process.kill(failedProcessId, 0), { code: "ESRCH" }, "The replacement Pi must not survive the failed start.");
+			const stopped = await main.listed();
+			const status = await main.statusOf();
+			const manifest = listTeamManifests(main.projectDirectory).manifests.find(({ name }) => name === teamName)!;
+			const afterRollback = fs.readFileSync(original.sessionFile);
+			const projection = SessionManager.open(original.sessionFile).buildSessionContext();
+			const paneClosed = !herdr || fs.readdirSync(path.join(directory, "panes")).some((pane) => {
+				const paneDirectory = path.join(directory, "panes", pane);
+				return fs.existsSync(path.join(paneDirectory, "pane-closed")) && Number(fs.readFileSync(path.join(paneDirectory, "pi.pid"), "utf8")) === failedProcessId;
+			});
+
+			const resumed = await plainResume(main, "Plain resume in the same owner.", herdr);
+			assert.deepEqual(declaredTools(resumed).sort(), initialTools, "Plain resume must use the old extensions and CLI tool exclusions.");
+			assertRollbackMessage(updateError, herdr);
+			assert.ok(paneClosed, "The failed Herdr pane must already be closed when the update rejects.");
+			assert.ok(!main.notices.some((notice) => notice.includes("settings update")), "No separate notice for an immediate failure.");
+			const { word, phrase } = status;
+			assert.deepEqual({ word, phrase }, rollbackStatus);
+			assert.equal(manifest.version, 2);
+			assert.equal(manifest.state, "active");
+			for (const member of [stopped, manifest.members[0]!]) {
+				const { model, thinking, extensionPaths, piCliArgs, teammateId, sessionFile, live, active } = member;
+				assert.deepEqual({ model, thinking, extensionPaths, piCliArgs, teammateId, sessionFile, live, active }, {
+					...oldSettings, teammateId: original.teammateId, sessionFile: original.sessionFile, live: false, active: false,
+				}, "The stopped member must already be saved with old settings and the same session.");
+			}
+			assert.deepEqual(afterRollback.subarray(0, sessionBytes.length), sessionBytes, "The original session bytes are immutable.");
+			const appendedSettings = afterRollback.subarray(sessionBytes.length).toString().trim().split("\n").map((line) => JSON.parse(line) as SessionEntry)
+				.filter(({ type }) => type === "model_change" || type === "thinking_level_change");
+			assert.deepEqual(appendedSettings.map(({ modelId, thinkingLevel }) => modelId ?? thinkingLevel), ["b", "high", "a", "low"]);
+			assert.deepEqual([projection.model?.provider, projection.model?.modelId, projection.thinkingLevel], ["local", "a", "low"]);
+			assert.equal((await main.listed()).teammateId, original.teammateId);
+
+			await main.execute("team_shutdown", { team: teamName });
+			await main.restartMain();
+			const restored = await plainResume(main, "Plain resume by a fresh owner.", herdr);
+			assert.deepEqual(declaredTools(restored).sort(), initialTools);
+			assert.equal((await main.listed()).teammateId, original.teammateId);
+		}, herdr);
+	}, 90_000);
+}
+
+realPi("held settings rollback", () => {
+	test("a failed held update sends one notice and only the unaffected peer reattaches", async () => {
+		await withMain(async (main, directory) => {
+			const fatal = writeFatalUpdate(directory);
+			await main.spawn(false, [{ name: "x" }, { name: "y" }]);
+			const { teammate: original } = (await finishFirstTurns(main, ["x", "y"])).get("x")!;
+			await holdBusyRun(main);
+			const result = await main.execute("team_update_teammates", { teammates: [{
+				teammate: "x", piCliArgs: ["--model", "local/b", "--thinking", "high", "-e", fatal.extensionPath],
+			}] });
+			assert.equal((result.details.teammates as TeammateRecord[])[0]!.held, true);
+			assert.equal((await main.listed()).model, "local/a");
+			assert.ok(!fs.existsSync(fatal.processIdFile), "The held change must wait for the active turn.");
+			main.release();
+			const notices = () => main.notices.filter((notice) => notice.startsWith("The held settings update"));
+			await main.waitFor("the held failure notice", () => notices().length > 0);
+			assertRollbackMessage(notices()[0]!, false, true);
+			const { word, phrase } = await main.statusOf();
+			assert.deepEqual({ word, phrase }, rollbackStatus);
+			assert.equal((await main.listed()).live, false);
+			assert.equal((await main.listed("y")).live, true);
+			await main.restartMain();
+			assert.match(main.notices.at(-1) ?? "", /reattached/i);
+			assert.deepEqual((await main.roster()).map(({ name, live }) => [name, live]), [["x", false], ["y", true]]);
+			const request = await plainResume(main, "Explicit resume after peer reattached.", false);
+			assert.match(conversationText(request), /Long task\.[\s\S]*Done\./, "The held update let the busy turn finish.");
+			assert.equal((await main.listed()).teammateId, original.teammateId);
+			assert.equal(notices().length, 1);
+		});
+	}, 25_000);
+});
 
 realPi("team_update_teammates changes a live teammate in its own conversation", () => {
 	test("an idle teammate's next run uses the new model, thinking level and extension after its saved history, and its teammate keeps everything", async () => {

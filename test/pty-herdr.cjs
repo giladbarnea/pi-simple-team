@@ -54,6 +54,7 @@ async function run() {
 		if (fs.existsSync(pidFile) && !fs.existsSync(closed)) process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGTERM");
 		for (let attempt = 0; attempt < 400 && !fs.existsSync(closed); attempt += 1) await new Promise((wait) => setTimeout(wait, 10));
 		assert.ok(fs.existsSync(closed), `Timed out closing recorded pane ${paneId}`);
+		fs.writeFileSync(path.join(directory, "pane-closed"), "");
 	}
 	assert.ok(["rename", "run", "close"].includes(action), `Unexpected command: ${action}`);
 	return reply({ result: { type: "ok" } });

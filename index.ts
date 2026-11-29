@@ -805,6 +805,7 @@ interface ChildStartOptions {
 	signal?: AbortSignal;
 	/** New settings, recorded once the previous process has ended and before the next one starts. */
 	settings?: TeammateUpdate;
+	liveUpdate?: "immediate" | "held";
 }
 
 /**
@@ -839,7 +840,7 @@ function withStartupOutput(error: Error, output: string): Error {
 	return tail ? new Error(`${error.message}\n\nPi startup output:\n${tail}`, { cause: error }) : error;
 }
 
-function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions, extraArguments: string[]): () => string {
+function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions, extraArguments: string[], fenceStart?: () => void): () => string {
 	const args = [
 		"--mode",
 		"rpc",
@@ -873,6 +874,7 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 	});
 	proc.on("exit", (code, signal) => {
 		if (!record.registered) {
+			fenceStart?.();
 			// Let stderr drain, but do not wait indefinitely for a descendant holding the pipe open.
 			const rejectAfterDrain = (): void => {
 				clearTimeout(drainTimeout);
@@ -917,17 +919,27 @@ function resolveTeammateUpdates(members: readonly (Pick<TeammateRecord, "name" |
 	return resolved;
 }
 
-/**
- * Records new settings for a stopped teammate: in its session, as Pi records a model or thinking switch, so the next start restores them, and in its saved definition.
- * Without a saved session there is nothing to record; the next start is a new session that receives the settings as launch arguments.
- */
-function applyTeammateSettings(teammate: TeammateState, update: TeammateUpdate, sessionFile: string | undefined): void {
+type TeammateSettings = Pick<TeammateState, "model" | "thinking" | "extensionPaths" | "piCliArgs">;
+type SessionSettings = Partial<Pick<TeammateSettings, "model" | "thinking">>;
+
+function appendSessionModel(session: SessionManager, model: string): void {
+	const slash = model.indexOf("/");
+	session.appendModelChange(model.slice(0, slash), model.slice(slash + 1));
+}
+
+/** Records new settings for a stopped teammate, tracking any completed session appends for live-update recovery. */
+function applyTeammateSettings(teammate: TeammateState, update: TeammateUpdate, sessionFile: string | undefined, reverse?: SessionSettings): void {
 	if (sessionFile) {
 		const session = SessionManager.open(sessionFile);
 		const current = session.buildSessionContext();
-		const slash = update.model?.indexOf("/") ?? -1;
-		if (update.model && update.model !== `${current.model?.provider}/${current.model?.modelId}`) session.appendModelChange(update.model.slice(0, slash), update.model.slice(slash + 1));
-		if (update.thinking && update.thinking !== current.thinkingLevel) session.appendThinkingLevelChange(update.thinking);
+		if (update.model && update.model !== `${current.model?.provider}/${current.model?.modelId}`) {
+			appendSessionModel(session, update.model);
+			if (reverse) reverse.model = teammate.model;
+		}
+		if (update.thinking && update.thinking !== current.thinkingLevel) {
+			session.appendThinkingLevelChange(update.thinking);
+			if (reverse) reverse.thinking = teammate.thinking;
+		}
 	}
 	teammate.model = update.model ?? teammate.model;
 	teammate.thinking = update.thinking ?? teammate.thinking;
@@ -940,14 +952,14 @@ function applyTeammateSettings(teammate: TeammateState, update: TeammateUpdate, 
  * It runs after the deliveries already queued for the teammate, and later deliveries reach the restarted runtime. The teammate keeps its status, including a failed run's error.
  * A teammate without a saved session restarts empty and gets its briefing staged again, as team_resume does.
  */
-function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate): Promise<void> {
+function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate, liveUpdate: NonNullable<ChildStartOptions["liveUpdate"]> = "immediate"): Promise<void> {
 	const restart = teammate.deliveryQueue.then(async () => {
 		const herdrParentPaneId = teammate.transport === "herdr" ? await validateHerdrAvailability() : undefined;
 		const sessionFile = sessionFileForResume(teammate);
 		const statusBefore = team.statuses.get(teammate.name)!;
 		const stoppedTeams = activeManagedTeams(team, teammate).map((manifest) => ({ name: manifest.name, id: manifest.id }));
 		prepareTeammateStart(teammate, teammate.transport);
-		await startTeammate(team, teammate, [...team.members.keys()], herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined, settings });
+		await startTeammate(team, teammate, [...team.members.keys()], herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined, settings, liveUpdate });
 		team.statuses.set(teammate.name, statusBefore);
 		persistActiveTeamManifest(team);
 		return { sessionFile, stoppedTeams };
@@ -979,16 +991,23 @@ function activeManagedTeammates(team: TeamState, teammate: TeammateState): strin
 	return activeManagedTeams(team, teammate).flatMap((manifest) => manifest.members.filter((member) => member.active).map((member) => `"${member.name}" on team "${manifest.name}"`));
 }
 
+/** The live update failed before its replacement registered, and the error already describes recovery. */
+class SettingsUpdateStartError extends Error {}
+
 /** Applies a busy teammate's held update once it has settled, with no message waiting and no active team of its own. Main hears about the outcome. */
 function applyHeldUpdate(team: TeamState, teammate: TeammateState): void {
 	const update = teammate.processRecord!.heldUpdate!;
 	teammate.processRecord!.heldUpdate = undefined;
-	void restartWithSettings(team, teammate, update).then(() => {
+	void restartWithSettings(team, teammate, update, "held").then(() => {
 		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) settled, and its held settings update is applied (${describeSettings(update.requested)}). It continues in the same conversation.`);
 	}, (error: unknown) => {
 		const errorMessage = error instanceof Error ? error.message : String(error);
-		team.statuses.set(teammate.name, status("error", errorMessage));
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "error", summary: preview(`held update for ${teammate.name} failed: ${errorMessage}`) });
+		if (error instanceof SettingsUpdateStartError) {
+			notifyOwner(team, teammate, errorMessage);
+			return;
+		}
+		team.statuses.set(teammate.name, status("error", errorMessage));
 		notifyOwner(team, teammate, `The held settings update for teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) failed.\nCause: ${errorMessage}\nCheck the teammate's status. Use team_resume to restart it if it stopped.`);
 	});
 }
@@ -1062,16 +1081,20 @@ async function readHerdrStartupErrors(paneId: string): Promise<string> {
 }
 
 /** Every child registers its delivery runtime through the parent callback; startup completes only after registration. */
-async function awaitChildRegistration(teammate: TeammateState, readStartupOutput: () => string | Promise<string>, signal?: AbortSignal): Promise<void> {
+async function awaitChildRegistration(teammate: TeammateState, readStartupOutput: () => string | Promise<string>, signal?: AbortSignal, fenceStart?: () => void): Promise<void> {
 	signal?.throwIfAborted();
 	const timeoutError = new Error(`Timed out waiting for teammate ${teammate.name} to register`);
+	const record = teammate.processRecord!;
 	let readinessTimeout: ReturnType<typeof setTimeout> | undefined;
 	let onAbort: (() => void) | undefined;
 	try {
 		await Promise.race([
 			teammate.ready!,
 			new Promise<never>((_, reject) => {
-				readinessTimeout = setTimeout(() => reject(timeoutError), 30_000);
+				readinessTimeout = setTimeout(() => {
+					if (!record.registered) fenceStart?.();
+					reject(timeoutError);
+				}, 30_000);
 				onAbort = () => reject(signal!.reason);
 				signal?.addEventListener("abort", onAbort, { once: true });
 			}),
@@ -1098,16 +1121,56 @@ async function startTeammate(
 	// A Pi session has no lock against a second writer, so a restart ends the previous process, or closes its pane, before it starts the next.
 	await stopRpcTeammate(teammate);
 	await closeHerdrPane(teammate);
-	if (startOptions.settings) applyTeammateSettings(teammate, startOptions.settings, startOptions.sessionFile);
-	teammate.processRecord = { id: crypto.randomUUID(), registered: false, stopRequested: false, quitReported: false };
-	if (teammate.transport === "herdr") {
-		await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions, args);
-		const paneId = teammate.paneId!;
-		await awaitChildRegistration(teammate, () => readHerdrStartupErrors(paneId), startOptions.signal);
-		return;
+	const { settings, sessionFile, liveUpdate, signal } = startOptions;
+	const previous = liveUpdate ? {
+		model: teammate.model, thinking: teammate.thinking,
+		extensionPaths: [...teammate.extensionPaths], piCliArgs: [...teammate.piCliArgs],
+	} : undefined;
+	const reverse: SessionSettings = {};
+	let record: ProcessRecord | undefined;
+	const previousRecord = teammate.processRecord;
+	// Invalidate callbacks immediately, even while the transport is still collecting diagnostics.
+	const fenceStart = previous ? () => { (record ?? previousRecord!).id = crypto.randomUUID(); } : undefined;
+	try {
+		if (settings) applyTeammateSettings(teammate, settings, sessionFile, previous && reverse);
+		record = teammate.processRecord = { id: crypto.randomUUID(), registered: false, stopRequested: false, quitReported: false };
+		if (teammate.transport === "herdr") {
+			await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions, args);
+			const paneId = teammate.paneId!;
+			await awaitChildRegistration(teammate, () => readHerdrStartupErrors(paneId), signal, fenceStart);
+			return;
+		}
+		const readStartupStderr = attachRpcTeammate(team, teammate, participants, startOptions, args, fenceStart);
+		await awaitChildRegistration(teammate, readStartupStderr, signal, fenceStart);
+	} catch (error) {
+		if (!previous || record?.registered) throw error;
+		fenceStart!();
+		let remedy = "Previous settings restored. The teammate is stopped. Use team_resume without teammateUpdates to restart it.";
+		try {
+			await restoreFailedUpdate(team, teammate, previous, reverse, sessionFile);
+		} catch (recoveryError) {
+			remedy = `Could not finish restoring previous settings: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}. Check the stopped process or pane and the saved session before resuming.`;
+		}
+		const label = liveUpdate === "held" ? "The held settings update" : "The settings update";
+		throw new SettingsUpdateStartError(`${label} for teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) failed before the new Pi registered.\nCause: ${error instanceof Error ? error.message : String(error)}\n${remedy}`, { cause: error });
 	}
-	const readStartupStderr = attachRpcTeammate(team, teammate, participants, startOptions, args);
-	await awaitChildRegistration(teammate, readStartupStderr, startOptions.signal);
+}
+
+async function restoreFailedUpdate(team: TeamState, teammate: TeammateState, previous: TeammateSettings, reverse: SessionSettings, sessionFile: string | undefined): Promise<void> {
+	try {
+		await stopRpcTeammate(teammate);
+		await closeHerdrPane(teammate);
+		if (team.stopping || teams.get(team.id ?? team.name) !== team || !team.manifest) throw new Error("The team is no longer active");
+		if (sessionFile && (reverse.model !== undefined || reverse.thinking !== undefined)) {
+			const session = SessionManager.open(sessionFile);
+			if (reverse.model !== undefined) appendSessionModel(session, reverse.model);
+			if (reverse.thinking !== undefined) session.appendThinkingLevelChange(reverse.thinking);
+		}
+	} finally {
+		Object.assign(teammate, previous, { alive: false, active: false, deliveryUrl: undefined, ready: undefined, resolveReady: undefined, rejectReady: undefined });
+		team.statuses.set(teammate.name, status("stopped", "Settings update failed to start"));
+	}
+	persistActiveTeamManifest(team);
 }
 
 function manifestMemberFromTeammate(teammate: TeammateState): TeamManifestMember {

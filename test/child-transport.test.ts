@@ -4,13 +4,14 @@ import * as net from "node:net";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, test } from "bun:test";
+import { describe, spyOn, test } from "bun:test";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { Component, TUI } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import teamExtension from "../index.ts";
 import { childToolNames, registerChildTools } from "../child-tools.ts";
+import { listTeamManifests } from "../team-registry.ts";
 import { loadAsBunStandalonePi, loadWithProcess, useEnvironment, useFakePiPackage } from "./pi-launch.ts";
 import { scopedRestore } from "./test-scope.ts";
 
@@ -159,6 +160,9 @@ const server = http.createServer(async (request, response) => {
     response.end(JSON.stringify({ contextUsage: { tokens: 87_000, contextWindow: 272_000, percent: 31.985 } }));
     return;
   }
+  if (args.includes("--synthetic-reject-settings-delivery") && body.args.message.includes("Main changed your configuration")) {
+    response.writeHead(503); response.end("settings delivery failed"); return;
+  }
   if (body.args.message === "reject-this-message" || process.env.PI_SIMPLE_TEAM_TEST_REJECT_MEMBER === body.args.to) {
     response.writeHead(503); response.end("planned delivery failure"); return;
   }
@@ -227,9 +231,14 @@ const server = http.createServer(async (request, response) => {
 });
 server.listen(0, "127.0.0.1", async () => {
   const address = server.address();
-  const badRegister = process.env.PI_SIMPLE_TEAM_TEST_CHILD_BAD_REGISTER || process.env.PI_SIMPLE_TEAM_TEST_BAD_REGISTER_MEMBER === process.env.PI_SIMPLE_TEAM_MEMBER;
+  const badRegister = args.includes("--synthetic-bad-register") || process.env.PI_SIMPLE_TEAM_TEST_CHILD_BAD_REGISTER || process.env.PI_SIMPLE_TEAM_TEST_BAD_REGISTER_MEMBER === process.env.PI_SIMPLE_TEAM_MEMBER;
   const url = badRegister ? "http://localhost:1234/deliver" : "http://127.0.0.1:" + address.port + "/deliver";
   try {
+    if (args.includes("--synthetic-fail-start")) {
+      process.stderr.write("Error: synthetic update startup failure\n", () => process.exit(37));
+      return;
+    }
+    if (args.includes("--synthetic-late-register")) await fetch(process.env.PI_SIMPLE_TEAM_TEST_STARTUP_RACE + "/child");
     if (process.env.PI_SIMPLE_TEAM_TEST_DIE_BEFORE_REGISTER_MEMBER === process.env.PI_SIMPLE_TEAM_MEMBER) process.exit(3);
     if (process.env.PI_SIMPLE_TEAM_TEST_REGISTRATION_GATE) await fetch(process.env.PI_SIMPLE_TEAM_TEST_REGISTRATION_GATE + "?name=" + process.env.PI_SIMPLE_TEAM_MEMBER);
     await register(url);
@@ -300,9 +309,18 @@ if (args[0] === "pane" && args[1] === "run") {
   process.stdout.write(JSON.stringify({ result: { type: "ok" } }));
   process.exit(0);
 }
+if (args[0] === "pane" && args[1] === "read" && process.env.PI_SIMPLE_TEAM_TEST_STARTUP_RACE) {
+  fetch(process.env.PI_SIMPLE_TEAM_TEST_STARTUP_RACE + "/read").then(() => {
+    process.stdout.write("Error: synthetic Herdr startup diagnostic\n");
+  });
+  return;
+}
 if (args[0] === "pane" && args[1] === "close") {
   const paneId = args[2];
   record({ type: "close", paneId });
+  if (process.env.PI_SIMPLE_TEAM_TEST_FAIL_CLOSE === paneId) {
+    process.stderr.write("planned close failure"); process.exit(1);
+  }
   const children = (fs.existsSync(process.env.PI_SIMPLE_TEAM_TEST_HERDR_CHILDREN) ? fs.readFileSync(process.env.PI_SIMPLE_TEAM_TEST_HERDR_CHILDREN, "utf8").trim().split("\n") : []);
   for (const line of children) {
     if (!line) continue;
@@ -2226,6 +2244,155 @@ describe("visible Herdr teammates", () => {
 			}), /planned start failure/);
 			assert.deepEqual(lines(fake.logPath).filter((entry) => entry.type === "close"), [{ type: "close", paneId: "fake-pane-1" }]);
 		} finally {
+			await host.shutdown();
+			fake.restore();
+		}
+	});
+});
+
+describe("settings rollback", () => {
+	const team = "failed-settings";
+	const teamId = `fake-main-session-id-${team}`;
+	const oldMember = { name: "x", systemPrompt: "Wait.", model: "fake/fake-model", thinking: "low" };
+	const resumeInstruction = "Previous settings restored. The teammate is stopped. Use team_resume without teammateUpdates to restart it.";
+	const prefix = `The settings update for teammate "x" on team "${team}" (team ID: ${teamId}) failed before the new Pi registered.\nCause: `;
+	const manifest = () => listTeamManifests(fakeMainContext.cwd).manifests.find((candidate) => candidate.id === teamId)!;
+	const currentStatus = async (host: ExtensionHost) => ((await host.execute("team_status", { team })).details?.status as Record<string, JsonRecord>).x;
+
+	test("a failed middle restart restores only that teammate, before shutdown, and plain resume uses its old arguments", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		const oldExtension = path.join(fake.directory, "old-extension.ts");
+		const newExtension = path.join(fake.directory, "new-extension.ts");
+		for (const extension of [oldExtension, newExtension]) fs.writeFileSync(extension, "export default () => {};\n");
+		const oldArguments = ["--no-themes"];
+		const context = { ...fakeMainContext, modelRegistry: { getAvailable: () => [{ provider: "fake", id: "fake-model" }, { provider: "fake", id: "second" }] } };
+		try {
+			await host.execute("team_spawn", { teamName: team, startIdle: true, commonPrompt: "Wait.", teammates: [
+				{ ...oldMember, name: "earlier" }, { ...oldMember, extensionPaths: [oldExtension], piCliArgs: oldArguments }, { ...oldMember, name: "later" },
+			] });
+			await assert.rejects(host.execute("team_update_teammates", { teammates: [
+				{ teammate: "earlier", thinking: "high" },
+				{ teammate: "x", extensionPaths: [newExtension], piCliArgs: ["--model", "fake/second", "--thinking", "high", "--synthetic-fail-start"] },
+				{ teammate: "later", thinking: "high" },
+			] }, context), { message: `${prefix}x exited (code=37, signal=null)\n\nPi startup output:\nError: synthetic update startup failure\n${resumeInstruction}` });
+			const saved = manifest();
+			assert.deepEqual(saved.members.map(({ name, thinking, live }) => ({ name, thinking, live })), [
+				{ name: "earlier", thinking: "high", live: true }, { name: "x", thinking: "low", live: false }, { name: "later", thinking: "low", live: true },
+			]);
+			const { extensionPaths, piCliArgs, model, active } = saved.members[1]!;
+			assert.deepEqual({ extensionPaths, piCliArgs, model, active }, { extensionPaths: [oldExtension], piCliArgs: oldArguments, model: oldMember.model, active: false });
+			const { word, phrase } = await currentStatus(host);
+			assert.deepEqual({ word, phrase }, { word: "stopped", phrase: "Settings update failed to start" });
+			assert.equal(host.messages.length, 0, "An immediate failure is reported by the tool, not another notice.");
+			const launches = () => lines(fake.eventsPath).filter((entry) => entry.type === "pi_start");
+			assert.deepEqual(launches().map(({ member }) => member), ["earlier", "x", "later", "earlier", "x"]);
+			await host.execute("team_resume", { team, teammates: ["x"], startIdle: true });
+			const resumed = launches().at(-1)!;
+			assert.equal(resumed.member, "x");
+			const args = resumed.args as string[];
+			assert.ok(args.includes(oldExtension) && !args.includes(newExtension) && !args.includes("--synthetic-fail-start"), JSON.stringify(args));
+			assert.deepEqual(args.slice(-oldArguments.length), oldArguments);
+		} finally {
+			await host.shutdown();
+			fake.restore();
+		}
+	});
+
+	test("a timeout fences a late registration while Herdr is still collecting the diagnostic", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		const routes = { "/child": Promise.withResolvers<Response>(), "/read": Promise.withResolvers<Response>() };
+		const requests = new Set<string>();
+		const gate = Bun.serve({
+			hostname: "127.0.0.1", port: 0,
+			fetch(request) {
+				const route = new URL(request.url).pathname as keyof typeof routes;
+				requests.add(route);
+				return routes[route].promise;
+			},
+		});
+		const restoreEnvironment = useEnvironment({ PI_SIMPLE_TEAM_TEST_STARTUP_RACE: `http://127.0.0.1:${gate.port}` });
+		const setTimer = globalThis.setTimeout;
+		const clearTimer = globalThis.clearTimeout;
+		const deadlines = new Map<ReturnType<typeof setTimeout>, () => void>();
+		const setClock = spyOn(globalThis, "setTimeout").mockImplementation(((callback, delay, ...args) => {
+			const timer = setTimer(callback, delay, ...args);
+			if (delay === 30_000) deadlines.set(timer, () => callback(...args));
+			return timer;
+		}) as typeof setTimeout);
+		const clearClock = spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+			deadlines.delete(timer as ReturnType<typeof setTimeout>);
+			clearTimer(timer);
+		});
+		try {
+			await host.execute("team_spawn", { teamName: team, startIdle: true, commonPrompt: "Wait.", teammates: [
+				{ ...oldMember, showOnHerdrPane: true, extensionPaths: [], piCliArgs: [] },
+			] });
+			const sessionFile = await savedSessionOf(host, "x");
+			const sessionBefore = fs.readFileSync(sessionFile);
+			const update = assert.rejects(host.execute("team_update_teammates", { teammates: [{ teammate: "x", piCliArgs: ["--synthetic-late-register"] }] }), {
+				message: `${prefix}Timed out waiting for teammate x to register\n\nPi startup output:\nError: synthetic Herdr startup diagnostic\n${resumeInstruction}`,
+			});
+			void update.catch(() => undefined);
+			await waitFor(() => requests.has("/child") && deadlines.size === 1);
+			deadlines.values().next().value!();
+			await waitFor(() => requests.has("/read")).catch(() => assert.fail("The expired registration deadline must start Herdr's diagnostic read."));
+			routes["/child"].resolve(new Response());
+			const event = () => lines(fake.eventsPath).find((entry) => entry.type === "register_error");
+			await waitFor(() => Boolean(event()) || lines(fake.eventsPath).filter(({ type }) => type === "ready").length === 2);
+			assert.match(String(event()?.error), /restarted.*no longer that teammate/);
+			routes["/read"].resolve(new Response());
+			await update;
+			assert.deepEqual(lines(fake.logPath).filter(({ type }) => type === "close").map(({ paneId }) => paneId), ["fake-pane-1", "fake-pane-2"]);
+			const { live, active, extensionPaths, piCliArgs } = manifest().members[0]!;
+			assert.deepEqual({ live, active, extensionPaths, piCliArgs }, { live: false, active: false, extensionPaths: undefined, piCliArgs: undefined });
+			assert.deepEqual(fs.readFileSync(sessionFile), sessionBefore, "A failed CLI-only update must not append setting entries.");
+			await host.execute("team_resume", { team, startIdle: true });
+			assert.equal(manifest().members[0]!.live, true);
+		} finally {
+			routes["/child"].resolve(new Response());
+			routes["/read"].resolve(new Response());
+			clearClock.mockRestore();
+			setClock.mockRestore();
+			restoreEnvironment();
+			gate.stop(true);
+			await host.shutdown();
+			fake.restore();
+		}
+	}, 8_000);
+
+	test("a failed settings-message delivery does not roll back a registered replacement", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		try {
+			await host.execute("team_spawn", { teamName: team, startIdle: true, commonPrompt: "Wait.", teammates: [oldMember] });
+			await assert.rejects(host.execute("team_update_teammates", { teammates: [
+				{ teammate: "x", thinking: "high", piCliArgs: ["--synthetic-reject-settings-delivery"] },
+			] }), { message: "Teammate x rejected delivery: 503 settings delivery failed" });
+			const { thinking, live, piCliArgs } = manifest().members[0]!;
+			assert.deepEqual({ thinking, live, piCliArgs }, { thinking: "high", live: true, piCliArgs: ["--synthetic-reject-settings-delivery"] });
+		} finally {
+			await host.shutdown();
+			fake.restore();
+		}
+	});
+
+	test("a failed pane close preserves the startup cause and does not recommend plain resume", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		try {
+			await host.execute("team_spawn", { teamName: team, startIdle: true, commonPrompt: "Wait.", teammates: [{ ...oldMember, showOnHerdrPane: true }] });
+			process.env.PI_SIMPLE_TEAM_TEST_FAIL_CLOSE = "fake-pane-2";
+			await assert.rejects(host.execute("team_update_teammates", { teammates: [{ teammate: "x", piCliArgs: ["--synthetic-bad-register"] }] }), {
+				message: `${prefix}Invalid delivery URL for x\nCould not finish restoring previous settings: herdr pane close failed: planned close failure. Check the stopped process or pane and the saved session before resuming.`,
+			});
+			assert.equal((await currentStatus(host)).word, "stopped");
+			delete process.env.PI_SIMPLE_TEAM_TEST_FAIL_CLOSE;
+			await host.execute("team_shutdown", { team });
+			assert.deepEqual(lines(fake.logPath).filter(({ type }) => type === "close").map(({ paneId }) => paneId), ["fake-pane-1", "fake-pane-2", "fake-pane-2"], "Shutdown can retry closing the retained failed pane.");
+		} finally {
+			delete process.env.PI_SIMPLE_TEAM_TEST_FAIL_CLOSE;
 			await host.shutdown();
 			fake.restore();
 		}
