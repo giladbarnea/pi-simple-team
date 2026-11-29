@@ -830,6 +830,7 @@ function launchSessionArguments(team: Pick<TeamState, "mainSessionFile">, teamma
 
 const startupOutputLines = 20;
 const startupOutputBytes = 2_048;
+const startupStderrDrainMilliseconds = 500;
 
 /** @example withStartupOutput(new Error("Pi exited"), "Error: load failed\n").message // "Pi exited\n\nPi startup output:\nError: load failed" */
 function withStartupOutput(error: Error, output: string): Error {
@@ -870,11 +871,17 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 		}
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "stderr", summary: preview(chunk.toString("utf8")) });
 	});
-	// Unlike exit, close waits for the child's stderr pipe to drain.
-	proc.once("close", (code, signal) => {
-		if (!record.registered) rejectReady?.(withStartupOutput(new Error(`${teammate.name} exited (code=${code}, signal=${signal})`), readStartupStderr()));
-	});
 	proc.on("exit", (code, signal) => {
+		if (!record.registered) {
+			// Let stderr drain, but do not wait indefinitely for a descendant holding the pipe open.
+			const rejectAfterDrain = (): void => {
+				clearTimeout(drainTimeout);
+				proc.off("close", rejectAfterDrain);
+				rejectReady?.(withStartupOutput(new Error(`${teammate.name} exited (code=${code}, signal=${signal})`), readStartupStderr()));
+			};
+			const drainTimeout = setTimeout(rejectAfterDrain, startupStderrDrainMilliseconds);
+			proc.once("close", rejectAfterDrain);
+		}
 		teammate.alive = false;
 		team.statuses.set(teammate.name, status("stopped", `Exited code=${code} signal=${signal}`));
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: `exited (code=${code}, signal=${signal})`, details: { code, signal } });

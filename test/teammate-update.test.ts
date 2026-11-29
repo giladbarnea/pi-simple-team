@@ -214,6 +214,38 @@ async function holdBusyRun(main: Main, name = "x"): Promise<void> {
 
 const realPi = describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1");
 
+test.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("startup error tail: RPC exits promptly while a descendant keeps stderr open", async () => {
+	await withMain(async (main, directory) => {
+		const extension = path.join(directory, "stderr-holder.ts");
+		const recordFile = path.join(directory, "holder.json");
+		fs.writeFileSync(extension, `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+export default () => {
+	const holder = spawn("sleep", ["40"], { stdio: ["ignore", "ignore", "inherit"] });
+	holder.unref();
+	writeFileSync(${JSON.stringify(recordFile)}, JSON.stringify({ pid: holder.pid, started: Date.now() }));
+	process.stderr.write("Error: STDERR_BEFORE_EXIT\\n");
+	throw new Error("SYNTHETIC_STDERR_HELD_OPEN");
+};`);
+		try {
+			await assert.rejects(main.spawn(true, [{ name: "x", extensionPaths: [extension] }]), (error: Error) => {
+				const { pid, started } = JSON.parse(fs.readFileSync(recordFile, "utf8")) as { pid: number; started: number };
+				const elapsed = Date.now() - started;
+				assert.match(error.message, /^x exited \(code=1, signal=null\)/);
+				assert.match(error.message, /Pi startup output:[\s\S]*Error: STDERR_BEFORE_EXIT[\s\S]*Failed to load extension[^\n]*SYNTHETIC_STDERR_HELD_OPEN/);
+				assert.ok(elapsed < 1_500, `Exit should reach main in about one second even with inherited stderr; took ${elapsed} ms since the extension threw.`);
+				process.kill(pid, 0);
+				return true;
+			});
+		} finally {
+			if (fs.existsSync(recordFile)) {
+				const { pid } = JSON.parse(fs.readFileSync(recordFile, "utf8")) as { pid: number };
+				process.kill(pid, "SIGTERM");
+			}
+		}
+	});
+}, 40_000);
+
 for (const transport of ["RPC", "Herdr"] as const) {
 	const herdr = transport === "Herdr";
 	for (const loadPhase of ["module", "factory"] as const) {
@@ -233,6 +265,7 @@ for (const transport of ["RPC", "Herdr"] as const) {
 						const tail = error.message.split("\n\nPi startup output:\n")[1]!;
 						assert.ok(Buffer.byteLength(tail) <= 2048 && tail.split("\n").length <= 20, "The diagnostic must be bounded by both size and line count.");
 						assert.doesNotMatch(tail, /STALE_STARTUP_LINE|TEE_STDOUT_NOT_STARTUP_ERROR/);
+						if (!herdr) assert.match(tail, /Hint: Start without extensions using "pi -ne"\.$/, "Capture Pi's last diagnostic, not only the first stderr chunk.");
 						return true;
 					});
 					assert.deepEqual((await main.execute("team_list", { includeDormantTeams: true })).details.teams, [], "Failed starts must still roll back the team.");
