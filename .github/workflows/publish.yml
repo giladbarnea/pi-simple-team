@@ -69,11 +69,16 @@ jobs:
 
           package_name="$(node -p "require('./package.json').name")"
           local_version="$(node -p "require('./package.json').version")"
-          published_version="$(npm view "$package_name" version)"
-          if [[ "$local_version" == "$published_version" && -n "$(git tag --list "v$local_version" --points-at HEAD)" ]]; then
+          already_published=false
+          if [[ -n "$(git tag --list "v$local_version" --points-at HEAD)" ]]; then
+            already_published="$(npm view "$package_name" versions --json |
+              jq -r --arg version "$local_version" 'index($version) != null')"
+          fi
+          if [[ "$already_published" == true ]]; then
             echo "Version $local_version is already published for $TESTED_SHA."
             exit 0
           fi
+          published_version="$(npm view "$package_name" version)"
           release_version="$(node scripts/release-version.mjs "$local_version" "$published_version")"
 
           if [[ "$local_version" == "$published_version" ]]; then

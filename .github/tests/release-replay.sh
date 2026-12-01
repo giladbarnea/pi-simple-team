@@ -38,7 +38,16 @@ cat > "$directory/bin/npm" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1" in
-  view) cat "$FIXTURE_REGISTRY" ;;
+  view)
+    case "$3" in
+      version) cat "$FIXTURE_REGISTRY" ;;
+      versions)
+        jq -n --arg version "$(cat "$FIXTURE_REGISTRY")" --rawfile published "$FIXTURE_PUBLISHED" \
+          '[$version] + ($published | split("\n") | map(select(length > 0)))'
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
   publish)
     node -p "require('./package.json').version" | tee "$FIXTURE_REGISTRY" >> "$FIXTURE_PUBLISHED"
     ;;
@@ -69,6 +78,13 @@ if [[ -s "$GITHUB_OUTPUT" ]]; then
 fi
 test "$(git ls-remote origin)" = "$refs_after_first_publish"
 test "$(cat "$FIXTURE_PUBLISHED")" = '1.0.1'
+
+# The version still exists even if npm's latest tag points at another version.
+printf '%s\n' '1.0.0' > "$FIXTURE_REGISTRY"
+bash "$directory/prepare.sh"
+test ! -s "$GITHUB_OUTPUT"
+test "$(git ls-remote origin)" = "$refs_after_first_publish"
+printf '%s\n' '1.0.1' > "$FIXTURE_REGISTRY"
 
 # A new commit with that same package version still prepares a patch.
 git commit --allow-empty -qm 'New change after release'
