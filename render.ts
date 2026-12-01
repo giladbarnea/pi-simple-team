@@ -9,6 +9,7 @@ import { stackPrefix, toolLabel, treeConnector, treeStem } from "./render-suppor
 import { commandExit, plural, renderPendingCall, textContent } from "./render-support/text.ts";
 import { piModelName } from "./model-names.ts";
 import type { ReminderRedrawClock } from "./reminder-clock.ts";
+import { relativeReminderDue, reminderDueLabels, reminderTimeToken, type ReminderRowState } from "./reminder-presentation.ts";
 import { futureTime, logRowTime, MONTH_MILLISECONDS, monthDay, nextElapsedChange, relativeTime, timeOfDay, type TeamLogEntry } from "./teamlog.ts";
 import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, inlineFact, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
 
@@ -438,25 +439,6 @@ function reminderCallBody(theme: ThemeLike, args: Record<string, unknown>): stri
 }
 
 /**
- * @example dueTimeLabels(new Date("2026-11-07T09:15:00Z")) // in Asia/Jerusalem: { time: "11:15am", dated: "Nov 7, 11:15am" }
- */
-function dueTimeLabels(due: Date): { time: string; dated: string } {
-	// Date's local English month abbreviation and clock fields avoid an Intl formatter per row.
-	const hour = due.getHours();
-	const time = `${hour % 12 || 12}:${String(due.getMinutes()).padStart(2, "0")}${hour < 12 ? "am" : "pm"}`;
-	return { time, dated: `${due.toDateString().slice(4, 7)} ${due.getDate()}, ${time}` };
-}
-
-type ReminderRowState = "pending" | "delivered" | "cancelled" | "gone";
-
-/** @example relativeDue(0, 0) // "due now" */
-function relativeDue(dueMilliseconds: number, now: number): string {
-	if (now < dueMilliseconds) return futureTime(dueMilliseconds, now);
-	const relative = relativeTime(dueMilliseconds, now);
-	return relative === "just now" ? "due now" : relative;
-}
-
-/**
  * A completed reminder row. While live in fullscreen: its due time (dated only when due on another day) and how long until or since it.
  * Otherwise its dated due time, which never changes, so a regular-mode row never redraws.
  */
@@ -467,10 +449,8 @@ class ReminderResultView {
 	private state?: ReminderRowState;
 	private resolution = 0;
 	private lines?: TeamLines;
-	private readonly dueDayStart: number;
-	private readonly dueDayEnd: number;
 	private readonly count: string;
-	private readonly labels: ReturnType<typeof dueTimeLabels>;
+	private readonly labels: ReturnType<typeof reminderDueLabels>;
 
 	constructor(
 		private readonly theme: ThemeLike,
@@ -481,10 +461,7 @@ class ReminderResultView {
 		private readonly reminderState: () => ReminderRowState,
 		private readonly withinLiveWindow: () => boolean,
 	) {
-		const due = new Date(dueMilliseconds);
-		this.labels = dueTimeLabels(due);
-		this.dueDayStart = due.setHours(0, 0, 0, 0);
-		this.dueDayEnd = due.setDate(due.getDate() + 1);
+		this.labels = reminderDueLabels(new Date(dueMilliseconds));
 		this.count = reminderTokenCount(message);
 	}
 
@@ -497,12 +474,13 @@ class ReminderResultView {
 		const elapsed = now - this.dueMilliseconds;
 		const state = this.reminderState();
 		const live = this.clock.fullscreen && (state === "pending" || state === "delivered") && elapsed < MONTH_MILLISECONDS && this.withinLiveWindow();
-		const sameDay = now >= this.dueDayStart && now < this.dueDayEnd;
+		const { dayStart, dayEnd } = this.labels;
+		const sameDay = now >= dayStart && now < dayEnd;
 		const dated = !live || !sameDay;
 		if (live !== this.live || dated !== this.dated || state !== this.state || now >= this.nextChange || !this.lines) {
-			const timeToken = state === "gone" ? "dim" : state === "pending" ? "accent" : "muted";
+			const timeToken = reminderTimeToken(state);
 			const dueTime = this.theme.fg(timeToken, `for ${dated ? this.labels.dated : this.labels.time}`);
-			const suffix = state === "gone" ? "gone" : live ? relativeDue(this.dueMilliseconds, now) : "";
+			const suffix = state === "gone" ? "gone" : live ? relativeReminderDue(this.dueMilliseconds, now) : "";
 			const target = suffix ? `${dueTime}${dimDot(this.theme)}${this.theme.fg(timeToken, suffix)}` : dueTime;
 			const timing = live ? nextElapsedChange(Math.abs(elapsed), elapsed < 0) : undefined;
 			this.nextChange = timing ? now + timing.delay : Infinity;
@@ -513,7 +491,7 @@ class ReminderResultView {
 			this.lines = new TeamLines(scheduleReminderLines(this.theme, { target, message: this.message, expanded: this.expanded, count: this.count, timeToken }), this.expanded ? "wrap" : "clip");
 		}
 		if (live) {
-			const nextDayChange = now < this.dueDayStart ? this.dueDayStart : sameDay ? this.dueDayEnd : Infinity;
+			const nextDayChange = now < dayStart ? dayStart : sameDay ? dayEnd : Infinity;
 			this.clock.requestAt(this.nextChange, now, this.resolution);
 			this.clock.requestAt(Math.min(nextDayChange, this.dueMilliseconds + MONTH_MILLISECONDS), now);
 		}
@@ -529,6 +507,17 @@ function scheduleReminderLines(theme: ThemeLike, options: { target: string; mess
 }
 
 type LogIcon = "chevron" | "arrow" | "bullet" | "diamond" | "warn" | "fail";
+
+interface CodeModeResult {
+	isError: boolean;
+	result: unknown;
+}
+
+export interface CodeModeLogRow extends CodeModeResult {
+	sequence: number;
+	who: string;
+	bodyIndex: number;
+}
 
 type LogDetail =
 	| { style: "text"; text: string }
@@ -547,6 +536,7 @@ interface LogAction {
 	salient?: string;
 	recipients?: string[];
 	messageText?: string;
+	codeModeResult?: CodeModeResult;
 }
 
 function inlineText(value: unknown): string {
@@ -598,7 +588,7 @@ function durationText(startEpoch: number | undefined, endEpoch: number): string 
 export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 	const ellipsis = glyphs().ellipsis;
 	const actions: LogAction[] = [];
-	const openTools = new Map<unknown, LogAction>();
+	const openToolsByMember = new Map<string, Map<unknown, LogAction>>();
 	const openTurns = new Map<string, LogAction>();
 
 	for (const entry of entries) {
@@ -618,25 +608,32 @@ export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 				salient,
 			};
 			actions.push(action);
-			if (details.toolCallId !== undefined) openTools.set(details.toolCallId, action);
+			if (details.toolCallId === undefined) continue;
+			const openTools = openToolsByMember.get(who) ?? new Map<unknown, LogAction>();
+			openTools.set(details.toolCallId, action);
+			openToolsByMember.set(who, openTools);
 			continue;
 		}
 		if (entry.kind === "tool_end") {
 			const isError = Boolean(details.isError);
-			const open = details.toolCallId === undefined ? undefined : openTools.get(details.toolCallId);
+			const openTools = openToolsByMember.get(who);
+			const open = openTools?.get(details.toolCallId);
 			if (open) {
-				openTools.delete(details.toolCallId);
+				openTools!.delete(details.toolCallId);
 				open.iconToken = isError ? "error" : "success";
 				const closing = [textDetail(durationText(open.startEpoch, entry.epochMilliseconds)), textDetail(open.salient ?? "")];
 				open.details = isError ? [{ style: "loud", token: "error", text: failureReason(details.result) }, ...closing] : closing;
+				if (open.action === "codemode") open.codeModeResult = { isError, result: details.result };
 				continue;
 			}
+			const toolName = String(details.toolName ?? "tool");
 			actions.push({
 				...base,
 				icon: "chevron",
 				iconToken: isError ? "error" : "success",
-				action: String(details.toolName ?? "tool"),
+				action: toolName,
 				details: isError ? [{ style: "loud", token: "error", text: failureReason(details.result) }] : [textDetail(inlineText(rawResultText(details.result)))],
+				...(toolName === "codemode" ? { codeModeResult: { isError, result: details.result } } : {}),
 			});
 			continue;
 		}
@@ -749,7 +746,7 @@ function dayDividerLine(theme: ThemeLike, epochMilliseconds: number): string {
 }
 
 /** Log rows show short relative time under an hour and absolute HH:MM:SS after; day dividers carry the date whenever a row is not from "today". */
-function actionRows(theme: ThemeLike, actions: LogAction[], roster: string[], nowMilliseconds: number): string[] {
+function actionRows(theme: ThemeLike, actions: LogAction[], roster: string[], nowMilliseconds: number, codeModeRows?: CodeModeLogRow[]): string[] {
 	const g = glyphs();
 	const seqWidth = Math.max(...actions.map((action) => `#${action.sequence}`.length));
 	const times = actions.map((action) => logRowTime(action.epochMilliseconds, nowMilliseconds));
@@ -776,6 +773,7 @@ function actionRows(theme: ThemeLike, actions: LogAction[], roster: string[], no
 			.filter((detail) => detail.style !== "text" || detail.text.length > 0)
 			.map((detail) => renderLogDetail(theme, detail, roster))
 			.join(dot);
+		if (action.codeModeResult) codeModeRows?.push({ ...action.codeModeResult, sequence: action.sequence, who: action.who, bodyIndex: rows.length });
 		rows.push(`${logChrome(theme, action.sequence, seqWidth, times[index]!, timeWidth)} ${whoStyled}  ${icon} ${actionName}${detailText ? `${dot}${detailText}` : ""}`);
 	}
 	return rows;
@@ -800,7 +798,7 @@ function filterStats(theme: ThemeLike, filters: Record<string, unknown>, roster:
 	return stats;
 }
 
-export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView): string[] {
+export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView, codeModeRows?: CodeModeLogRow[]): string[] {
 	const g = glyphs();
 	const actions = foldLogEntries(view.entries);
 	const stats = [
@@ -814,7 +812,7 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView): string[
 	const footer = view.nextCursor
 		? `${LOG_ROW_INDENT}${theme.fg("muted", `${g.ellipsis} older events${g.dot}cursor "${view.nextCursor}"`)}`
 		: undefined;
-	const rows = actionRows(theme, actions, view.roster ?? [], view.nowMilliseconds ?? Date.now());
+	const rows = actionRows(theme, actions, view.roster ?? [], view.nowMilliseconds ?? Date.now(), codeModeRows);
 	return [header, ...rows, ...(footer ? [footer] : [])];
 }
 

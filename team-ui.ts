@@ -1,5 +1,6 @@
+import { stripVTControlCharacters } from "node:util";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { getKeybindings, SelectList, sliceByColumn, truncateToWidth, visibleWidth, type Component, type SelectItem, type TUI } from "@earendil-works/pi-tui";
+import { getKeybindings, SelectList, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type SelectItem, type TUI } from "@earendil-works/pi-tui";
 
 import {
 	memberRows,
@@ -8,6 +9,7 @@ import {
 	teamLineText,
 	teamLogLines,
 	teamMessageLines,
+	type CodeModeLogRow,
 	type TeammateView,
 	type TeamMessageDetails,
 	type TeamStatusView,
@@ -41,6 +43,15 @@ type ZoomableWidget = "messages" | "log";
 interface WidgetView {
 	title: string;
 	lines: string[];
+	markedLine?: number;
+	hint?: string;
+}
+
+interface OpenLogOutput {
+	row: CodeModeLogRow;
+	text: string;
+	offset: number;
+	wrapped?: { width: number; lines: string[] };
 }
 const LIVE_REFRESH_INTERVAL_MILLISECONDS = 500;
 const MESSAGE_LOG_KINDS = new Set<TeamLogKind>(["send", "deliver", "ack", "main_message"]);
@@ -49,6 +60,16 @@ const overlayOptions = {
 	overlay: true,
 	overlayOptions: { anchor: "center", width: "90%", maxHeight: "90%" },
 } as const;
+
+/** @example savedOutputText({ content: [{ type: "text", text: "one" }, { type: "text", text: "two" }] }) // "one\ntwo" */
+function savedOutputText(result: unknown): string {
+	const content = (result as { content?: unknown } | undefined)?.content;
+	if (!Array.isArray(content)) return "";
+	const text = content.flatMap((part: { type?: unknown; text?: unknown } | null) =>
+		part?.type === "text" && typeof part.text === "string" ? [part.text] : [],
+	).join("\n");
+	return stripVTControlCharacters(text).replace(/\r\n/g, "\n").replace(/\t/g, "    ").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, "");
+}
 
 function teamMessage(entry: TeamLogEntry): TeamMessageDetails | undefined {
 	if (entry.kind !== "send" && entry.kind !== "main_message") return undefined;
@@ -142,6 +163,11 @@ class TeamOverviewOverlay implements Component {
 	private selectedTeamName?: string;
 	private focusedWidget: ZoomableWidget = "messages";
 	private zoomedWidget?: ZoomableWidget;
+	private codeModeRows: CodeModeLogRow[] = [];
+	private tailLogIndex = -1;
+	// An explicit row selection pauses the live tail; a visible tail row can be highlighted without pausing.
+	private selectedLogSequence?: number;
+	private openLogOutput?: OpenLogOutput;
 	private refreshTimer?: ReturnType<typeof setInterval>;
 	private closed = false;
 
@@ -186,18 +212,24 @@ class TeamOverviewOverlay implements Component {
 			return;
 		}
 		const keybindings = getKeybindings();
-		if (keybindings.matches(data, "tui.select.cancel")) {
+		const cancel = keybindings.matches(data, "tui.select.cancel");
+		const confirm = keybindings.matches(data, "tui.select.confirm");
+		if (this.openLogOutput) return this.handleOutputInput(this.openLogOutput, data, cancel || confirm);
+		if (cancel) {
 			if (!this.zoomedWidget) {
 				this.close();
 				return;
 			}
 			this.zoomedWidget = undefined;
+			this.clearLogSelection();
 			this.tui.requestRender();
 			return;
 		}
 		if (!this.selectedTeamName) return;
-		if (keybindings.matches(data, "tui.select.confirm")) {
+		if (this.zoomedWidget === "log" && this.handleLogInput(data, confirm)) return;
+		if (confirm) {
 			this.zoomedWidget = this.zoomedWidget ? undefined : this.focusedWidget;
+			this.clearLogSelection();
 			this.tui.requestRender();
 			return;
 		}
@@ -208,12 +240,47 @@ class TeamOverviewOverlay implements Component {
 		this.tui.requestRender();
 	}
 
+	private handleOutputInput(output: OpenLogOutput, data: string, back: boolean): void {
+		const keybindings = getKeybindings();
+		if (back) this.openLogOutput = undefined;
+		else if (keybindings.matches(data, "tui.select.up")) output.offset = Math.max(0, output.offset - 1);
+		else if (keybindings.matches(data, "tui.select.down")) output.offset++;
+		else return;
+		this.tui.requestRender();
+	}
+
+	private clearLogSelection(): void {
+		this.codeModeRows = [];
+		this.tailLogIndex = -1;
+		this.selectedLogSequence = undefined;
+		this.openLogOutput = undefined;
+	}
+
+	private handleLogInput(data: string, confirm: boolean): boolean {
+		if (this.codeModeRows.length === 0) return false;
+		const keybindings = getKeybindings();
+		const index = this.selectedLogSequence === undefined ? this.tailLogIndex
+			: this.codeModeRows.findIndex((row) => row.sequence === this.selectedLogSequence);
+		if (confirm && index >= 0) {
+			const row = this.codeModeRows[index]!;
+			this.selectedLogSequence = row.sequence;
+			this.openLogOutput = { row, text: savedOutputText(row.result), offset: 0 };
+		} else if (keybindings.matches(data, "tui.select.up")) {
+			const previous = index < 0 ? this.codeModeRows.at(-1) : this.codeModeRows[Math.max(0, index - 1)];
+			this.selectedLogSequence = previous?.sequence;
+		} else if (index >= 0 && keybindings.matches(data, "tui.select.down")) this.selectedLogSequence = this.codeModeRows[index + 1]?.sequence;
+		else return false;
+		this.tui.requestRender();
+		return true;
+	}
+
 	render(width: number): string[] {
 		const height = Math.max(4, Math.floor(this.tui.terminal.rows * 0.9));
 		const teams = this.teamSource();
 		if (this.selectedTeamName && !teams.some((candidate) => candidate.name === this.selectedTeamName)) {
 			this.selectedTeamName = undefined;
 			this.zoomedWidget = undefined;
+			this.clearLogSelection();
 		}
 		if (!this.selectedTeamName && teams.length === 1) this.selectedTeamName = teams[0]!.name;
 		if (this.selectedTeamName) {
@@ -293,17 +360,47 @@ class TeamOverviewOverlay implements Component {
 		return { title: `Messages · latest ${selectedMessages.messageCount} of ${allMessages.length}`, lines };
 	}
 
-	private logWidget(team: TeamSnapshot, contentHeight: number): WidgetView {
+	private logWidget(team: TeamSnapshot, contentHeight: number, selectable = false): WidgetView {
 		const allLogEntries = team.log.filter((entry) => !MESSAGE_LOG_KINDS.has(entry.kind));
+		const codeModeRows: CodeModeLogRow[] | undefined = selectable ? [] : undefined;
 		const renderedLogLines = teamLogLines(this.theme, {
 			team: team.name,
 			roster: team.roster,
 			entries: allLogEntries,
 			totalMatched: allLogEntries.length,
 			returned: allLogEntries.length,
-		}).slice(1).map((line) => sliceByColumn(line, 2, visibleWidth(line)));
-		const lines = renderedLogLines.slice(-Math.max(0, contentHeight));
-		return { title: `Team Log ${team.name} · latest ${lines.length} rows · ${allLogEntries.length} events`, lines };
+		}, codeModeRows).slice(1);
+		const bodyHeight = Math.max(0, contentHeight);
+		const latestStart = Math.max(0, renderedLogLines.length - bodyHeight);
+		const selectedIndex = codeModeRows?.findIndex((row) => row.sequence === this.selectedLogSequence) ?? -1;
+		const selected = codeModeRows?.[selectedIndex];
+		const start = selected ? Math.min(selected.bodyIndex, latestStart) : latestStart;
+		const lines = renderedLogLines.slice(start, start + bodyHeight).map((line) => sliceByColumn(line, 2, visibleWidth(line)));
+		const title = `Team Log ${team.name} · ${start === latestStart ? "latest" : "older"} ${lines.length} rows · ${allLogEntries.length} events`;
+		if (!codeModeRows) return { title, lines };
+
+		const newest = codeModeRows.at(-1);
+		this.codeModeRows = codeModeRows;
+		this.selectedLogSequence = selected?.sequence;
+		this.tailLogIndex = bodyHeight > 0 && newest && newest.bodyIndex >= latestStart ? codeModeRows.length - 1 : -1;
+		const focused = selected ?? codeModeRows[this.tailLogIndex];
+		if (focused && bodyHeight > 0) return { title, lines, markedLine: focused.bodyIndex - start, hint: "↑↓ Code Mode row/tail · Enter output · Esc back" };
+		return { title, lines, hint: newest ? "↑ older Code Mode · Enter/Esc back" : undefined };
+	}
+
+	private outputWidget(output: OpenLogOutput, bodyWidth: number, bodyHeight: number): WidgetView {
+		if (output.wrapped?.width !== bodyWidth) {
+			output.wrapped = { width: bodyWidth, lines: output.text.trim() ? wrapTextWithAnsi(output.text, bodyWidth) : [] };
+		}
+		const lines = output.wrapped.lines;
+		output.offset = Math.min(output.offset, Math.max(0, lines.length - bodyHeight));
+		const { sequence, who, isError } = output.row;
+		const body = lines.slice(output.offset, output.offset + bodyHeight).map((line) => isError ? this.theme.fg("error", line) : line);
+		return {
+			title: `Code Mode #${sequence} · ${who} · ${isError ? "failed" : "completed"}`,
+			lines: lines.length > 0 ? body : [this.theme.fg("muted", "No saved output.")],
+			hint: lines.length > bodyHeight ? "↑↓ scroll · Enter/Esc back to log" : "Enter/Esc back to log",
+		};
 	}
 
 	private dashboard(team: TeamSnapshot, width: number, height: number): string[] {
@@ -337,16 +434,20 @@ class TeamOverviewOverlay implements Component {
 		const contentHeight = Math.max(1, height - 2);
 		const headerHeight = Math.min(3, Math.max(1, contentHeight - 3));
 		const widgetHeight = Math.max(1, contentHeight - headerHeight);
-		const view = widget === "messages" ? this.messageWidget(team, widgetHeight - 2) : this.logWidget(team, widgetHeight - 2);
-		const breadcrumb = widget === "messages" ? "Messages" : "Team Log";
+		const output = this.openLogOutput;
+		const view = output
+			? this.outputWidget(output, Math.max(1, contentWidth - 3), Math.max(0, widgetHeight - 2))
+			: widget === "messages" ? this.messageWidget(team, widgetHeight - 2) : this.logWidget(team, widgetHeight - 2, true);
+		const breadcrumb = output ? `Team Log ${glyphs().chevron} Code Mode #${output.row.sequence}` : widget === "messages" ? "Messages" : "Team Log";
+		const hint = view.hint ?? "Enter/Esc back to team view";
 		const content = [
-			...this.headerRegion(team, "Enter/Esc back to team view", contentWidth, headerHeight, breadcrumb),
-			...this.region(view.title, view.lines, contentWidth, widgetHeight, true),
+			...this.headerRegion(team, hint, contentWidth, headerHeight, breadcrumb),
+			...this.region(view.title, view.lines, contentWidth, widgetHeight, true, view.markedLine),
 		];
 		return this.frame(content, width, height);
 	}
 
-	private region(title: string, content: string[], width: number, height: number, focused = false): string[] {
+	private region(title: string, content: string[], width: number, height: number, focused = false, markedLine?: number): string[] {
 		const frameWidth = Math.max(1, width);
 		const border = (text: string): string => this.theme.fg(focused ? "borderAccent" : "border", text);
 		if (frameWidth < 3) {
@@ -365,7 +466,10 @@ class TeamOverviewOverlay implements Component {
 
 		const visibleContent = content.slice(0, Math.max(0, height - 2));
 		while (visibleContent.length < height - 2) visibleContent.push("");
-		const row = (text: string): string => `${border("│")}${middleTruncateToWidth(` ${text}`, innerWidth, true)}${border("│")}`;
+		const row = (text: string, index: number): string => {
+			const marker = index === markedLine ? this.theme.fg("accent", glyphs().chevron) : " ";
+			return `${border("│")}${middleTruncateToWidth(`${marker}${text}`, innerWidth, true)}${border("│")}`;
+		};
 		return [top, ...visibleContent.map(row), border(`╰${"─".repeat(innerWidth)}╯`)];
 	}
 

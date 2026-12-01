@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { stripVTControlCharacters } from "node:util";
 import * as http from "node:http";
 import * as net from "node:net";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, spyOn, test } from "bun:test";
+import { describe, setSystemTime, spyOn, test } from "bun:test";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { Component, TUI } from "@earendil-works/pi-tui";
+import { visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
 import teamExtension from "../index.ts";
@@ -40,32 +41,117 @@ class ExtensionHost {
 	readonly messages: JsonRecord[] = [];
 	readonly commands = new Map<string, { handler: (args: string, context: ExtensionCommandContext) => Promise<void> }>();
 
-	constructor() {
+	constructor(private readonly context: unknown = fakeMainContext) {
 		const api = {
 			on: (event: string, handler: ExtensionEventHandler) => {
 				if (event === "session_shutdown") this.shutdownHandlers.push(handler);
-				if (event === "session_start") handler({ reason: "startup" }, fakeMainContext);
+				if (event === "session_start") handler({ reason: "startup" }, context);
 			},
 			registerCommand: (name: string, command: { handler: (args: string, context: ExtensionCommandContext) => Promise<void> }) => this.commands.set(name, command),
 			registerMessageRenderer: () => undefined,
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			getActiveTools: () => [...this.tools.keys()],
 			setActiveTools: () => undefined,
+			appendEntry: () => undefined,
 			sendMessage: (message: JsonRecord) => { this.messages.push(message); },
 		} as unknown as ExtensionAPI;
 		teamExtension(api);
 	}
 
-	async execute(toolName: string, params: JsonRecord, context: unknown = fakeMainContext, signal = new AbortController().signal): Promise<ToolResult> {
+	async execute(toolName: string, params: JsonRecord, context: unknown = this.context, signal = new AbortController().signal): Promise<ToolResult> {
 		const tool = this.tools.get(toolName);
 		assert.ok(tool, `Expected ${toolName} to be registered`);
 		return tool.execute("test", params, signal, undefined, context);
 	}
 
 	async shutdown(): Promise<void> {
-		for (const handler of this.shutdownHandlers) await handler({ reason: "quit" }, fakeMainContext);
+		for (const handler of this.shutdownHandlers) await handler({ reason: "quit" }, this.context);
 	}
 }
+
+function editorPane() {
+	const widgets = new Map<string, Component>();
+	let redraws = 0;
+	const tui = { requestRender: () => { redraws += 1; } } as unknown as TUI;
+	const theme = { fg: (color: string, text: string) => color === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	return {
+		get redraws() { return redraws; },
+		lines: (width = 100, styled = false) => [...widgets.values()].flatMap((widget) => widget.render(width)).map((line) => styled ? line : stripVTControlCharacters(line)),
+		context: {
+			...fakeMainContext,
+			mode: "tui",
+			hasUI: true,
+			ui: {
+				setWidget(key: string, factory: ((tui: TUI, widgetTheme: typeof theme) => Component) | undefined, options?: { placement?: string }) {
+					assert.notEqual(options?.placement, "belowEditor");
+					if (factory) widgets.set(key, factory(tui, theme));
+					else widgets.delete(key);
+					redraws += 1;
+				},
+			},
+		},
+	};
+}
+
+test("editor rows: next own reminder counts down, advances on cancellation, and disappears on delivery", async () => {
+	const pane = editorPane();
+	const armedAt = new Date(2026, 10, 30, 14, 4);
+	setSystemTime(armedAt);
+	const host = new ExtensionHost(pane.context);
+	try {
+		assert.deepEqual(pane.lines(), [], "No reminder row on startup without pending reminders");
+		const later = await host.execute("schedule_reminder", { delayMinutes: 42, message: "later" });
+		const next = await host.execute("schedule_reminder", { delayMinutes: 3.01, message: "next" });
+		assert.match(pane.lines().join("\n"), new RegExp(`${next.details?.slug} in 3m · 2:07pm \\+1`), "Use the same floored countdown and 12-hour local due time as the tool row");
+		assert.match(pane.lines(100, true)[0]!, /\x1b\[36min 3m\x1b\[39m.*\x1b\[36m2:07pm\x1b\[39m/, "Both time labels use the pending-state accent");
+		assert.match(pane.lines(18)[0]!, /3m · 2:07pm \+1$/, "Narrow layout drops the slug before clipping its due time");
+		setSystemTime(new Date(armedAt.getTime() + 1000));
+		await waitFor(() => pane.lines().join("\n").includes("in 2m"));
+		assert.match(pane.lines()[0]!, new RegExp(`${next.details?.slug} in 2m · 2:07pm \\+1`));
+
+		await host.execute("cancel_reminders", { reminders: [next.details?.slug] });
+		assert.match(pane.lines()[0]!, new RegExp(`${later.details?.slug} in 41m · 2:46pm$`));
+		await host.execute("cancel_reminders", { all: true });
+		assert.deepEqual(pane.lines(), [], "Canceling the last reminder removes the row");
+
+		await host.execute("schedule_reminder", { delayMinutes: 0.005, message: "delivery" });
+		assert.ok(pane.lines().length, "A sub-minute reminder also has a visible row");
+		await waitFor(() => host.messages.some((message) => String(message.content).includes("delivery")));
+		assert.deepEqual(pane.lines(), [], "Delivering the last reminder removes the row");
+	} finally {
+		await host.shutdown();
+		setSystemTime();
+	}
+});
+
+test("editor rows: restoring a session includes its armed reminders, not copied reminders from its origin", async () => {
+	const pane = editorPane();
+	const now = new Date(2026, 10, 30, 14, 4);
+	setSystemTime(now);
+	const record = (sessionId: string, id: string, slug: string, delayMinutes: number, state = "pending") => ({
+		type: "custom", customType: "pi-simple-team-reminder",
+		data: { sessionId, id, slug, state, message: "Check back.", armedAt: now.toISOString(), wakeAt: new Date(now.getTime() + delayMinutes * 60_000).toISOString() },
+	});
+	const context = {
+		...pane.context,
+		sessionManager: {
+			...pane.context.sessionManager,
+			getEntries: () => [
+				record("fork-origin-session", "reminder-1", "origin-otter", 2),
+				record(fakeMainContext.sessionManager.getSessionId(), "reminder-2", "cancelled-willow", 3, "cancelled"),
+				record(fakeMainContext.sessionManager.getSessionId(), "reminder-3", "own-otter", 14),
+			],
+		},
+	};
+	const host = new ExtensionHost(context);
+	try {
+		assert.match(pane.lines().join("\n"), /own-otter in 14m · 2:18pm$/);
+	} finally {
+		await host.shutdown();
+		setSystemTime();
+	}
+	assert.deepEqual(pane.lines(), [], "Shutting down the Pi session clears its widget");
+});
 
 const fakePi = String.raw`#!/usr/bin/env node
 const http = require("node:http");
@@ -403,6 +489,53 @@ function installFakeCommands(): { directory: string; logPath: string; eventsPath
 		},
 	};
 }
+
+test("editor rows: pulse for direct teammates in team/roster order, collapse, then hide when idle", async () => {
+	const fake = installFakeCommands();
+	const pane = editorPane();
+	const host = new ExtensionHost(pane.context);
+	const foreignHost = new ExtensionHost();
+	const teammate = (name: string) => ({ name, systemPrompt: "Work.", model: "fake/fake-model" });
+	try {
+		await host.execute("team_spawn", { teamName: "backend", commonPrompt: "Work.", startIdle: true, teammates: [teammate("reviewer"), teammate("fixer")] });
+		await host.execute("team_spawn", { teamName: "frontend", commonPrompt: "Work.", startIdle: true, teammates: [teammate("reviewer")] });
+		await foreignHost.execute("team_spawn", { teamName: "foreign", commonPrompt: "Work.", teammates: [teammate("outsider")] });
+		await host.execute("team_status", { team: "backend", word: "working", phrase: "Main claims to be working" });
+		assert.deepEqual(pane.lines(), [], "Idle teammates, main's status, and foreign work do not qualify");
+
+		await host.execute("team_send_message", { targets: ["frontend", "backend"], message: "Do the work" });
+		const twoTeams = /reviewer \(backend\) · fixer · reviewer \(frontend\) working$/;
+		const initial = pane.lines()[0] ?? "";
+		assert.match(initial, twoTeams, "Queued work follows team then roster order, not delivery order, and duplicate names name their team");
+		await waitFor(() => pane.lines()[0] !== initial);
+		assert.match(pane.lines()[0]!, twoTeams, "Only the pulse changes, not the names");
+		assert.match(pane.lines(37)[0]!, /reviewer \(backend\) · \+2 working$/);
+		assert.match(pane.lines(23)[0]!, /rev.+… · \+2 working$/);
+		assert.match(pane.lines(10)[0]!, /^\s*3 working$/);
+		for (let width = 1; width < 60; width++) {
+			const lines = pane.lines(width);
+			assert.equal(lines.length, 1);
+			assert.ok(visibleWidth(lines[0]!) <= width, `One bounded row at width ${width}`);
+		}
+
+		const reminder = await host.execute("schedule_reminder", { delayMinutes: 14.5, message: "Later" });
+		const reminderRow = new RegExp(`${reminder.details?.slug} in 14m`);
+		assert.match(pane.lines()[0]!, twoTeams);
+		assert.match(pane.lines()[1]!, reminderRow, "The reminder stays closest to the editor");
+		await host.execute("team_send_message", { targets: ["backend", "frontend"], message: "complete-this-run" });
+		await waitFor(() => pane.lines().length === 1);
+		assert.match(pane.lines()[0]!, reminderRow, "The last settlement removes only the working row");
+		await host.execute("cancel_reminders", { all: true });
+		assert.deepEqual(pane.lines(), []);
+		const idleRedraws = pane.redraws;
+		await Bun.sleep(400);
+		assert.equal(pane.redraws, idleRedraws, "The empty widget does not request redraws");
+	} finally {
+		await host.shutdown();
+		await foreignHost.shutdown();
+		fake.restore();
+	}
+});
 
 function processIsRunning(pid: number): boolean {
 	try {
