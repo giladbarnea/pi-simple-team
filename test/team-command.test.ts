@@ -149,6 +149,170 @@ function liveSnapshot(log: TeamLogEntry[], statusPhrase = "Standing by"): TeamSn
 	};
 }
 
+function codeModeRun(sequence: number, texts: string[], isError = false): TeamLogEntry[] {
+	const tool = { toolCallId: `code-${sequence}`, toolName: "codemode" };
+	return [
+		logEntry({ sequence, kind: "tool_start", details: { ...tool, args: { code: "// summarize the order fixtures" } } }),
+		logEntry({
+			sequence: sequence + 1,
+			kind: "tool_end",
+			details: { ...tool, isError, result: { content: texts.map((text) => ({ type: "text", text })) } },
+		}),
+	];
+}
+
+function openZoomedLog(component: Component): void {
+	component.render(100);
+	component.handleInput?.("\u001b[B");
+	component.handleInput?.("\r");
+}
+
+describe("/team Code Mode output (issue 6)", () => {
+	test("Enter opens the failed row's retained text, including the error beyond its summary", async () => {
+		const host = new TeamCommandHost(24);
+		try {
+			const snapshot = liveSnapshot(codeModeRun(1, ["Script failed", "Error: refund ledger missing for order 1042 (2 entries read)"], true));
+			await host.openSnapshots(() => [snapshot], (component) => {
+				openZoomedLog(component);
+				const summary = component.render(100).join("\n");
+				assert.match(summary, /Script failed/, "Expected the one-line summary in the zoomed log.");
+				assert.doesNotMatch(summary, /refund ledger missing/, "Expected the error to be absent from the summary.");
+
+				component.handleInput?.("\r");
+				const output = component.render(100).join("\n");
+				assert.match(output, /Script failed[\s\S]*Error: refund ledger missing for order 1042 \(2 entries read\)/,
+					"Expected Enter to open every saved text part, not return to the team dashboard.");
+				close(component);
+				close(component);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+	test("Esc keeps the same selected row even after a newer Code Mode run finishes", async () => {
+		const host = new TeamCommandHost(24);
+		const older = codeModeRun(1, ["first retained result"]);
+		const newer = codeModeRun(4, ["second retained result"]);
+		const entries = [...older, logEntry({ sequence: 3, kind: "status" }), ...newer];
+		let snapshot = liveSnapshot(entries);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const marked = (sequence: number): RegExp => new RegExp(`${glyphs().chevron}#${sequence} `);
+				openZoomedLog(component);
+				assert.match(component.render(100).join("\n"), marked(4), "Expected the newest completed Code Mode row to start selected.");
+
+				component.handleInput?.("\r");
+				assert.match(component.render(100).join("\n"), /second retained result/);
+				snapshot = liveSnapshot([...entries, ...codeModeRun(6, ["third retained result"])]);
+				close(component);
+				const returned = component.render(100).join("\n");
+				assert.match(returned, marked(4), "Expected Esc from the output to keep row #4 selected in the zoomed log.");
+				assert.doesNotMatch(returned, /Team Status/);
+
+				component.handleInput?.("\u001b[A");
+				assert.match(component.render(100).join("\n"), marked(1), "Expected Up to skip the status row.");
+				component.handleInput?.("\r");
+				assert.match(component.render(100).join("\n"), /first retained result/);
+				close(component);
+				close(component);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("the zoomed log follows new events and Down returns there after browsing an older Code Mode row", async () => {
+		const host = new TeamCommandHost(25);
+		const completed = codeModeRun(4, ["saved result from row four"]);
+		const updates = Array.from({ length: 60 }, (_, index) => logEntry({
+			sequence: index + 6, kind: "status", details: { word: "working", phrase: `update ${index + 1}` },
+		}));
+		let snapshot = liveSnapshot([...completed, ...updates]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const rendered = (): string => component.render(110).join("\n");
+				const selected = new RegExp(`${glyphs().chevron}#4 `);
+				openZoomedLog(component);
+				const tail = rendered();
+				assert.match(tail, /#51 [\s\S]*#65 /, "Expected zoom to show the same newest events as the 2.0.41 live feed.");
+				assert.doesNotMatch(tail, selected, "An off-screen Code Mode row must not pin the live feed.");
+
+				component.handleInput?.("\u001b[A");
+				assert.match(rendered(), selected, "Expected Up from the tail to find the older Code Mode row.");
+				component.handleInput?.("\r");
+				assert.match(rendered(), /saved result from row four/);
+
+				snapshot = liveSnapshot([...completed, ...updates, logEntry({ sequence: 66, kind: "status" })]);
+				close(component);
+				assert.match(rendered(), selected, "Expected Esc from output to restore its originating row, not the tail.");
+				component.handleInput?.("\u001b[B");
+				assert.match(rendered(), /#66 /, "Expected Down past the newest Code Mode row to return to the live tail.");
+
+				snapshot = liveSnapshot([...snapshot.log, logEntry({ sequence: 67, kind: "status" })]);
+				assert.match(rendered(), /#67 /, "Expected the viewport to keep following new events without another keypress.");
+				close(component);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("opens the right teammate's output when two teammates reuse a tool call ID", async () => {
+		const host = new TeamCommandHost(24);
+		const [firstStart, firstEnd] = codeModeRun(1, ["reviewer's retained result"]);
+		const [secondStart, secondEnd] = codeModeRun(1, ["builder's retained result"]);
+		const snapshot = liveSnapshot([
+			firstStart!,
+			{ ...secondStart!, sequence: 2, teammate: "builder" },
+			{ ...firstEnd!, sequence: 3 },
+			{ ...secondEnd!, sequence: 4, teammate: "builder" },
+		]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				openZoomedLog(component);
+				component.render(100);
+				component.handleInput?.("\u001b[A");
+				component.handleInput?.("\r");
+				const output = component.render(100).join("\n");
+				assert.match(output, /Code Mode #1 · reviewer · completed/, "Expected Up to select the first teammate's original row.");
+				assert.match(output, /reviewer's retained result/, "Expected row #1 to open the first teammate's result.");
+				assert.doesNotMatch(output, /builder's retained result/);
+				close(component);
+				close(component);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("a completed Code Mode row without saved text says so", async () => {
+		const host = new TeamCommandHost(24);
+		const snapshot = liveSnapshot([logEntry({
+			sequence: 2,
+			kind: "tool_end",
+			details: { toolCallId: "trimmed-start", toolName: "codemode", result: { content: [{ type: "image", data: "aW1hZ2U=" }] } },
+		})]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				openZoomedLog(component);
+				component.render(100);
+				component.handleInput?.("\r");
+				const output = component.render(100).join("\n");
+				assert.match(output, /No saved output\./, "Expected an explicit empty state for a result with no text.");
+				close(component);
+				close(component);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+});
+
 describe("/team", () => {
 	test("shows an empty state and excludes teams owned by another session", async () => {
 		const foreignHost = new TeamCommandHost();

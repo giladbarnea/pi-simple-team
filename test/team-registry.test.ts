@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { setSystemTime, test } from "bun:test";
-import { SessionManager, type ExtensionAPI, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI, type ExtensionContext, type ExtensionUIContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { claimTeamLease, releaseTeamLease, type TeamLease } from "../team-registry.ts";
 import { piModelRegistry } from "./model-registry.ts";
 import { useEnvironment, useFakePiPackage } from "./pi-launch.ts";
@@ -89,8 +89,8 @@ function makeContext(sessionId: string, projectDirectory: string, modelRegistry 
 	return {
 		cwd: projectDirectory,
 		hasUI: true,
-		ui: { setWidget: () => undefined },
 		mode: "tui",
+		ui: { setWidget: () => undefined } satisfies Pick<ExtensionUIContext, "setWidget">,
 		shutdown: () => undefined,
 		scopedModels: [],
 		modelRegistry,

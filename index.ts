@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, SessionManager } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
+import { EditorRows } from "./editor-rows.ts";
 import { useModelNames } from "./model-names.ts";
 import { formatModelReference, formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
 import { validatePiCliArgs, type ValidatedPiCliArgs } from "./pi-cli-args.ts";
@@ -113,6 +114,7 @@ interface TeammateState {
 interface TeamState {
 	owner: symbol;
 	ownerPi: ExtensionAPI;
+	workingChanged: () => void;
 	parentPiCommand: string[];
 	id?: string;
 	name: string;
@@ -254,9 +256,14 @@ function teammateReference(teammate: { name: string; sessionId?: string }): { na
 	return { name: teammate.name, teammateId: teammate.sessionId! };
 }
 
+/** @example isWorking({ alive: true, active: false, pendingTurnDeliveries: 1 }) // true */
+function isWorking(teammate: Pick<TeammateState, "alive" | "active" | "pendingTurnDeliveries">): boolean {
+	return teammate.alive && (teammate.active || teammate.pendingTurnDeliveries > 0);
+}
+
 /** @example teammateSummary(idleTeammate).active // false */
 function teammateSummary(teammate: TeammateState): Pick<TeammateRecord, "name" | "teammateId" | "live" | "active"> {
-	return { ...teammateReference(teammate), live: teammate.alive, active: teammate.alive && (teammate.active || teammate.pendingTurnDeliveries > 0) };
+	return { ...teammateReference(teammate), live: teammate.alive, active: isWorking(teammate) };
 }
 
 /** @example teammateRecord(teammate).teammateId === teammate.sessionId */
@@ -421,9 +428,9 @@ function queueDelivery(team: TeamState, from: string, recipient: TeammateState, 
 		summary: preview(message),
 		details: { from, to: recipient.name, interrupt, message, triggerTurn },
 	});
-	if (triggerTurn) recipient.pendingTurnDeliveries += 1;
+	if (triggerTurn) changeWorking(team, recipient, () => { recipient.pendingTurnDeliveries += 1; });
 	const delivery = recipient.deliveryQueue.then(() => deliverToTeammate(team, from, recipient, message, interrupt, triggerTurn)).finally(() => {
-		if (triggerTurn) recipient.pendingTurnDeliveries -= 1;
+		if (triggerTurn) changeWorking(team, recipient, () => { recipient.pendingTurnDeliveries -= 1; });
 		persistActiveTeamManifest(team);
 	});
 	recipient.deliveryQueue = delivery.catch(() => undefined);
@@ -517,8 +524,10 @@ function scheduleEndNotice(team: TeamState, teammate: TeammateState, happened: s
 function recordAbruptEnd(team: TeamState, teammate: TeammateState, record: ProcessRecord): void {
 	if (record.stopRequested || record.quitReported || record.ended) return;
 	record.ended = true;
-	teammate.alive = false;
-	teammate.active = false;
+	changeWorking(team, teammate, () => {
+		teammate.alive = false;
+		teammate.active = false;
+	});
 	teammate.deliveryUrl = undefined;
 	team.statuses.set(teammate.name, status("stopped", "Ended without shutting down"));
 	appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: "ended without shutting down" });
@@ -659,6 +668,17 @@ function teammateViews(team: TeamState): Record<string, TeammateView> {
 		showOnHerdrPane: teammate.transport === "herdr",
 		contextPercent: teammate.contextPercent,
 	}]));
+}
+
+function ownedWorkingTeammates(owner: symbol): Array<{ team: string; name: string }> {
+	return [...teams.values()].filter((team) => team.owner === owner && !team.stopping)
+		.flatMap((team) => [...team.members.values()].filter(isWorking).map((teammate) => ({ team: team.name, name: teammate.name })));
+}
+
+function changeWorking(team: TeamState, teammate: TeammateState, change: () => void): void {
+	const previous = isWorking(teammate);
+	change();
+	if (previous !== isWorking(teammate)) team.workingChanged();
 }
 
 function ownedTeamSnapshots(owner: symbol): TeamSnapshot[] {
@@ -865,7 +885,7 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 	let startupStderr = Buffer.alloc(0);
 	const readStartupStderr = (): string => startupStderr.toString("utf8");
 	teammate.process = proc;
-	teammate.alive = true;
+	changeWorking(team, teammate, () => { teammate.alive = true; });
 
 	proc.stderr?.on("data", (chunk: Buffer) => {
 		if (!record.registered) {
@@ -886,7 +906,7 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 			const drainTimeout = setTimeout(rejectAfterDrain, startupStderrDrainMilliseconds);
 			proc.once("close", rejectAfterDrain);
 		}
-		teammate.alive = false;
+		changeWorking(team, teammate, () => { teammate.alive = false; });
 		team.statuses.set(teammate.name, status("stopped", `Exited code=${code} signal=${signal}`));
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: `exited (code=${code}, signal=${signal})`, details: { code, signal } });
 		if (isUnexpectedExit(record, code, signal)) scheduleEndNotice(team, teammate, "exited", `exited (code=${code}, signal=${signal})`, "Code 143 or 129 means its Pi shut down after SIGTERM or SIGHUP. Check team_log for its last stderr lines. Use team_resume to restart it.");
@@ -1178,7 +1198,9 @@ async function restoreFailedUpdate(team: TeamState, teammate: TeammateState, pre
 			if (reverse.thinking !== undefined) session.appendThinkingLevelChange(reverse.thinking);
 		}
 	} finally {
-		Object.assign(teammate, previous, { alive: false, active: false, deliveryUrl: undefined, ready: undefined, resolveReady: undefined, rejectReady: undefined });
+		changeWorking(team, teammate, () => {
+			Object.assign(teammate, previous, { alive: false, active: false, deliveryUrl: undefined, ready: undefined, resolveReady: undefined, rejectReady: undefined });
+		});
 		team.statuses.set(teammate.name, status("stopped", "Settings update failed to start"));
 	}
 	persistActiveTeamManifest(team);
@@ -1272,6 +1294,7 @@ function interruptedTeammates(team: TeamState): TeamManifest["interrupted"] {
 
 async function shutdownTeam(team: TeamState, interrupted?: TeamManifest["interrupted"], discardNewAttachment = false): Promise<string[]> {
 	team.stopping = true;
+	team.workingChanged();
 	const errors: string[] = [];
 	for (const teammate of team.members.values()) {
 		if (teammate.transport === "herdr") {
@@ -1447,16 +1470,18 @@ function recordRunOutcome(team: TeamState, teammate: TeammateState, event: JsonR
 }
 
 function handleChildEvent(team: TeamState, teammate: TeammateState, event: JsonRecord): void {
-	if (event.type === "agent_start" || event.type === "work_queued") teammate.active = true;
-	if ((event.type === "agent_start" || event.type === "work_queued") && teammate.unconfirmedDelivery) confirmLateDelivery(team, teammate);
-	if (event.type === "agent_settled" || event.type === "session_shutdown") teammate.active = false;
+	if (event.type === "agent_start" || event.type === "work_queued") {
+		changeWorking(team, teammate, () => { teammate.active = true; });
+		if (teammate.unconfirmedDelivery) confirmLateDelivery(team, teammate);
+	}
+	if (event.type === "agent_settled" || event.type === "session_shutdown") changeWorking(team, teammate, () => {
+		teammate.active = false;
+		if (event.type === "session_shutdown") teammate.alive = false;
+	});
 	if (event.type === "agent_settled") recordRunOutcome(team, teammate, event);
 	if (event.type === "agent_settled" && teammate.processRecord?.heldUpdate && !teammate.processRecord.stopRequested && !team.stopping && !teammateSummary(teammate).active) applyHeldUpdate(team, teammate);
 	if (event.type === "runtime_facts") applyRuntimeFacts(teammate, event);
-	if (event.type === "session_shutdown") {
-		teammate.alive = false;
-		teammate.deliveryUrl = undefined;
-	}
+	if (event.type === "session_shutdown") teammate.deliveryUrl = undefined;
 	if (event.type === "session_shutdown" && event.reason === "quit") recordQuit(team, teammate, event.signal);
 	const logInput = normalizeChildEvent(team.name, teammate.name, event);
 	if (logInput) appendTeamLog(team, logInput);
@@ -1503,8 +1528,10 @@ async function handleCallbackRequest(request: http.IncomingMessage, response: ht
 			teammate.lastModelActivityAt = args.lastModelActivityAt as string | undefined;
 			teammate.sessionMaterialized = fs.existsSync(sessionFile);
 			applyRuntimeFacts(teammate, args);
-			teammate.alive = true;
-			teammate.active = false;
+			changeWorking(team, teammate, () => {
+				teammate.alive = true;
+				teammate.active = false;
+			});
 			team.statuses.set(teammate.name, status("idle", "Spawned"));
 			teammate.processRecord!.registered = true;
 			teammate.resolveReady?.();
@@ -1613,10 +1640,11 @@ function pendingImportError(manifest: TeamManifest): string | undefined {
 	return `Session(s) ${pending.map((member) => `${member.teammateId} at ${member.sessionFile}`).join(", ")}: import pending in team ${manifest.id}, main ${manifest.originMainSessionId}, project ${manifest.projectDirectory}. Previous child startup is unresolved; not resumed.`;
 }
 
-function restoreTeamState(owner: symbol, ownerPi: ExtensionAPI, parentPiCommand: string[], manifest: TeamManifest, lease: TeamLease): TeamState {
+function restoreTeamState(owner: symbol, ownerPi: ExtensionAPI, workingChanged: () => void, parentPiCommand: string[], manifest: TeamManifest, lease: TeamLease): TeamState {
 	const team: TeamState = {
 		owner,
 		ownerPi,
+		workingChanged,
 		parentPiCommand,
 		id: manifest.id,
 		name: manifest.name,
@@ -1693,6 +1721,12 @@ export default function (pi: ExtensionAPI) {
 	let liveReminderCalls = new Set<string>();
 	let reminderCount = 0;
 	const reminderClock = new ReminderRedrawClock();
+	let editorRows: EditorRows | undefined;
+	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner));
+	const remindersChanged = (): void => {
+		reminderClock.repaint();
+		editorRows?.setReminders(reminders.values());
+	};
 
 	function recordReminder(reminder: Reminder): void {
 		const { timer: _timer, ...fields } = reminder;
@@ -1707,7 +1741,7 @@ export default function (pi: ExtensionAPI) {
 			const lateness = delayMilliseconds < 0 ? ` It is ${humanDuration(Math.round((now.getTime() - reminder.wakeAt.getTime()) / 1000))} late: it was due at ${humanTime(reminder.wakeAt)}.` : "";
 			reminder.state = "delivered";
 			recordReminder(reminder);
-			reminderClock.repaint();
+			remindersChanged();
 			pi.sendMessage(
 				{ customType: reminderType, content: `Reminder ${reminder.slug} wake up: it's ${humanTime(now)} now.${lateness}\n\n${reminder.message}`, display: false },
 				{ deliverAs: "followUp", triggerTurn: true },
@@ -1760,6 +1794,8 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async (event) => {
+		editorRows?.stop();
+		editorRows = undefined;
 		for (const reminder of reminders.values()) clearTimeout(reminder.timer);
 		reminders.clear();
 		reminderCallIds.clear();
@@ -1786,7 +1822,7 @@ export default function (pi: ExtensionAPI) {
 		try {
 			for (const member of manifest.members.filter((member) => interrupted.teammates.includes(member.name))) checkedPiCliArgs(member, member.piCliArgs ?? []);
 			await ensureCallbackServer();
-			team = restoreTeamState(owner, pi, parentPiCommand, manifest, claimTeamLease(manifest.id, parentSession.id));
+			team = restoreTeamState(owner, pi, workingChanged, parentPiCommand, manifest, claimTeamLease(manifest.id, parentSession.id));
 			team.parentSession = parentSession;
 			teams.set(team.id!, team);
 			const participantNames = [...team.members.keys()];
@@ -1856,6 +1892,11 @@ export default function (pi: ExtensionAPI) {
 			const reminder: Reminder = { ...record, armedAt: new Date(record.armedAt), wakeAt: new Date(record.wakeAt) };
 			reminders.set(reminder.id, reminder);
 			if (reminder.state === "pending") armReminder(reminder);
+		}
+		if (context.mode === "tui") {
+			editorRows ??= new EditorRows(context.ui);
+			editorRows.setReminders(reminders.values());
+			workingChanged();
 		}
 	});
 
@@ -1933,6 +1974,7 @@ export default function (pi: ExtensionAPI) {
 					const team: TeamState = {
 						owner,
 						ownerPi: pi,
+						workingChanged,
 						parentPiCommand,
 						id: teamId,
 						name: teamName,
@@ -2016,6 +2058,7 @@ export default function (pi: ExtensionAPI) {
 				reminderCallIds.set(toolCallId, reminder.id);
 				recordReminder(reminder);
 				armReminder(reminder);
+				editorRows?.setReminders(reminders.values());
 				return {
 					content: [{ type: "text" as const, text: `Armed reminder ${slug}: It's ${humanTime(armedAt)} now. Reminder set in ${delaySeconds} seconds (${humanDuration(delaySeconds)}) for ${humanTime(wakeAt)}.` }],
 					details: { scheduledAt: wakeAt.toISOString(), message: params.message, slug },
@@ -2080,7 +2123,7 @@ export default function (pi: ExtensionAPI) {
 						return reminder ? { reminder: identifier, ...cancel(reminder) } : { reminder: identifier, result: "unknown" };
 					})
 					: [...reminders.values()].filter((reminder) => reminder.state === "pending").map(cancel);
-				if (changed) reminderClock.repaint();
+				if (changed) remindersChanged();
 				return toolResult({ results });
 			},
 		}),
@@ -2188,7 +2231,7 @@ export default function (pi: ExtensionAPI) {
 					const lease = claimTeamLease(manifest.id, mainSessionId);
 					try {
 						await ensureCallbackServer();
-						team = restoreTeamState(owner, pi, parentPiCommand, manifest, lease);
+						team = restoreTeamState(owner, pi, workingChanged, parentPiCommand, manifest, lease);
 						team.parentSession = mainSession(context);
 						teams.set(team.id!, team);
 					} catch (error) {
@@ -2236,7 +2279,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					for (const { teammate } of starts) {
 						if (teammate.transport === "herdr") {
-							teammate.alive = false;
+							changeWorking(team, teammate, () => { teammate.alive = false; });
 							await closeHerdrPane(teammate);
 						} else {
 							await stopRpcTeammate(teammate);
