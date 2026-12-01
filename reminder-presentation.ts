@@ -3,9 +3,11 @@ import { futureTime, relativeTime } from "./teamlog.ts";
 
 export type ReminderRowState = ReminderRecord["state"] | "gone";
 
+const REMINDER_TIME_TOKENS = { pending: "accent", delivered: "text", cancelled: "muted", gone: "muted" } as const;
+
 /** @example reminderTimeToken("pending") // "accent" */
-export function reminderTimeToken(state: ReminderRowState): "accent" | "muted" | "dim" {
-	return state === "gone" ? "dim" : state === "pending" ? "accent" : "muted";
+export function reminderTimeToken(state: ReminderRowState): "accent" | "text" | "muted" {
+	return REMINDER_TIME_TOKENS[state];
 }
 
 /** @example reminderDueLabels(new Date(2026, 10, 7, 11, 15)).dated // "Nov 7, 11:15am" */

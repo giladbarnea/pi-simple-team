@@ -2,10 +2,10 @@ import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { Markdown, type MarkdownTheme, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 import { padVisible, stableRenderWidth, visibleLength } from "./render-support/ansi.ts";
-import { glyphs } from "./render-support/glyphs.ts";
+import { glyphs, glyphStyle } from "./render-support/glyphs.ts";
 import { contextHeat } from "./render-support/heat.ts";
 import { parseContextWindowReport } from "./context-window.ts";
-import { stackPrefix, toolLabel, treeConnector, treeStem } from "./render-support/theme.ts";
+import { stackPrefix, toolLabel, toolMarker, treeConnector, treeStem } from "./render-support/theme.ts";
 import { commandExit, plural, renderPendingCall, textContent } from "./render-support/text.ts";
 import { piModelName } from "./model-names.ts";
 import type { ReminderRedrawClock } from "./reminder-clock.ts";
@@ -366,8 +366,10 @@ function expandHint(theme: ThemeLike, hidden: number): string {
 	return theme.fg("dim", `${g.ellipsis} ${hidden} more line${hidden === 1 ? "" : "s"}${g.dot}ctrl+o to expand`);
 }
 
-function quotedBody(theme: ThemeLike, message: string, options: { lineLimit: number; barToken: string; indent?: string }): TeamLine[] {
-	const bar = `${options.indent ?? "  "}${theme.fg(options.barToken, glyphs().codeBar)} `;
+function quotedBody(theme: ThemeLike, message: string, options: { lineLimit: number; barToken: string; indent?: string; barGlyph?: string }): TeamLine[] {
+	const glyph = options.barGlyph ?? glyphs().codeBar;
+	const marker = options.barToken === "toolBullet" ? toolMarker(theme, glyph) : theme.fg(options.barToken, glyph);
+	const bar = `${options.indent ?? "  "}${marker} `;
 	const lines = message.replace(/\r\n/g, "\n").split("\n");
 	const shown = lines.slice(0, options.lineLimit);
 	const body: TeamLine[] = shown.map((line) => ({ prefix: bar, text: line }));
@@ -480,7 +482,7 @@ class ReminderResultView {
 		if (live !== this.live || dated !== this.dated || state !== this.state || now >= this.nextChange || !this.lines) {
 			const timeToken = reminderTimeToken(state);
 			const dueTime = this.theme.fg(timeToken, `for ${dated ? this.labels.dated : this.labels.time}`);
-			const suffix = state === "gone" ? "gone" : live ? relativeReminderDue(this.dueMilliseconds, now) : "";
+			const suffix = REMINDER_TERMINAL_LABELS[state] ?? (live ? relativeReminderDue(this.dueMilliseconds, now) : "");
 			const target = suffix ? `${dueTime}${dimDot(this.theme)}${this.theme.fg(timeToken, suffix)}` : dueTime;
 			const timing = live ? nextElapsedChange(Math.abs(elapsed), elapsed < 0) : undefined;
 			this.nextChange = timing ? now + timing.delay : Infinity;
@@ -488,7 +490,7 @@ class ReminderResultView {
 			this.live = live;
 			this.dated = dated;
 			this.state = state;
-			this.lines = new TeamLines(scheduleReminderLines(this.theme, { target, message: this.message, expanded: this.expanded, count: this.count, timeToken }), this.expanded ? "wrap" : "clip");
+			this.lines = new TeamLines(scheduleReminderLines(this.theme, { target, message: this.message, expanded: this.expanded, count: this.count, state }), this.expanded ? "wrap" : "clip");
 		}
 		if (live) {
 			const nextDayChange = now < dayStart ? dayStart : sameDay ? dayEnd : Infinity;
@@ -499,11 +501,20 @@ class ReminderResultView {
 	}
 }
 
-function scheduleReminderLines(theme: ThemeLike, options: { target: string; message: string; expanded: boolean; count: string; timeToken: "accent" | "muted" | "dim" }): TeamLine[] {
-	const prefix = options.timeToken === "accent" ? stackPrefix(theme) : theme.fg(options.timeToken, glyphs().bullet);
+const REMINDER_TERMINAL_LABELS: Partial<Record<ReminderRowState, string>> = { cancelled: "cancelled", gone: "unavailable" };
+
+const REMINDER_MARKERS = {
+	delivered: { token: "customMessageLabel", glyph: "ok", bar: { unicode: "│", ascii: ":" } },
+	cancelled: { token: "muted", glyph: "line", bar: { unicode: "┆", ascii: "-" } },
+	gone: { token: "warning", glyph: "emptyBullet", bar: { unicode: "·", ascii: "." } },
+} as const;
+
+function scheduleReminderLines(theme: ThemeLike, options: { target: string; message: string; expanded: boolean; count: string; state: ReminderRowState }): TeamLine[] {
+	const marker = options.state === "pending" ? undefined : REMINDER_MARKERS[options.state];
+	const prefix = marker ? `${theme.fg(marker.token, glyphs()[marker.glyph].trimEnd())} ` : stackPrefix(theme);
 	const header = `${prefix}${reminderBody(theme, options.target, options.message, options.count)}`;
 	const lineLimit = options.expanded ? Number.POSITIVE_INFINITY : SEND_PREVIEW_LINES;
-	return [header, ...quotedBody(theme, options.message, { lineLimit, barToken: "muted" })];
+	return [header, ...quotedBody(theme, options.message, { lineLimit, barToken: marker?.token ?? "toolBullet", barGlyph: marker?.bar[glyphStyle()] })];
 }
 
 type LogIcon = "chevron" | "arrow" | "bullet" | "diamond" | "warn" | "fail";

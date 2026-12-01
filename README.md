@@ -249,7 +249,7 @@ Existing teammates can be selected by name or Pi session ID in the same input fi
 
 `team_list` shows active teams as short rows, newest created first, 20 per page by default (`limit` up to 100, then `cursor`). Pass `includeDormantTeams: true` to include dormant teams, or `team` for one team's full records. Pages follow creation order, so a team that changes state or activity between pages is neither repeated nor skipped.
 
-Reminders are recorded in the session, so they survive `/reload` and restarts of that session. One that fell due while Pi was not running fires on start and says how late it is. A reminder's row shows its due time. In fullscreen the newest 256 rows can also show a live countdown or elapsed time (`for 11:15am · in 25m`, then `15m ago`); past 30 days only the due time remains. Cancelled reminders keep their fixed due time, and reminders this session cannot reach are marked `gone`.
+Reminders are recorded in the session, so they survive `/reload` and restarts of that session. One that fell due while Pi was not running fires on start and says how late it is. A reminder's row shows its due time. In fullscreen the newest 256 rows can also show a live countdown or elapsed time (`for 11:15am · in 25m`, then `15m ago`); past 30 days only the due time remains. Cancelled reminders keep their fixed due time, and reminders this session cannot reach are marked `unavailable`.
 
 `list_reminders` shows this session's pending reminders with their IDs, slugs and times. `cancel_reminders` cancels reminders by ID or slug, or every pending one with `all: true`; a call with neither cancels nothing.
 

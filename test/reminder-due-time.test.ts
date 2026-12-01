@@ -130,12 +130,12 @@ test("in fullscreen, a completed reminder row shows its due time and a countdown
 
 		row.faux.setResponses([fauxAssistantMessage("Checked.")]);
 		row.wait(25);
-		assert.equal(row.painted(), "● Schedule Reminder for 11:15am · due now · ~4 tokens");
+		assert.equal(row.painted(), "✓ Schedule Reminder for 11:15am · due now · ~4 tokens");
 		row.wait(15);
-		assert.equal(row.painted(), "● Schedule Reminder for 11:15am · 15m ago · ~4 tokens");
+		assert.equal(row.painted(), "✓ Schedule Reminder for 11:15am · 15m ago · ~4 tokens");
 
 		row.wait(45);
-		assert.equal(row.painted(), "● Schedule Reminder for 11:15am · 1h 00m ago · ~4 tokens");
+		assert.equal(row.painted(), "✓ Schedule Reminder for 11:15am · 1h 00m ago · ~4 tokens");
 		row.wait(178);
 		assert.match(row.painted(), /3h 58m ago/);
 		row.wait(1);
@@ -156,7 +156,7 @@ test("in fullscreen, a completed reminder row shows its due time and a countdown
 		row.wait((28 - 2) * 24 * 60 - 23 * 60);
 		assert.match(row.painted(), /4w ago/);
 		row.wait(2 * 24 * 60 + 1);
-		assert.equal(row.painted(), "● Schedule Reminder for Nov 7, 11:15am · ~4 tokens", "At 30 days the row turns absolute without input.");
+		assert.equal(row.painted(), "✓ Schedule Reminder for Nov 7, 11:15am · ~4 tokens", "At 30 days the row turns absolute without input.");
 		const framesAfterLastLiveRow = row.tui.requestedFrames;
 		row.wait(30);
 		assert.equal(row.tui.requestedFrames, framesAfterLastLiveRow, "With no live row left, the clock requests no frames.");
@@ -182,7 +182,7 @@ test("cancel_reminders repaints the existing row as fixed, without a timer frame
 	try {
 		assert.match(row.header(), /in 45/);
 		await row.cancel();
-		assert.match(row.painted(), /for Nov 7, 11:15am · ~4 tokens$/, "Cancelling repaints the already completed row without waiting for a tick.");
+		assert.equal(row.painted(), "─ Schedule Reminder for Nov 7, 11:15am · cancelled · ~4 tokens", "Cancelling repaints the already completed row without waiting for a tick.");
 		const frames = row.tui.requestedFrames;
 		row.wait(60);
 		assert.equal(row.tui.requestedFrames, frames);
@@ -196,17 +196,17 @@ test("same-session resume restores the row's reminder and can cancel it", async 
 	try {
 		assert.match(row.header(), /in 45m/);
 		await row.cancel();
-		assert.match(row.painted(), /for Nov 7, 11:15am · ~4 tokens$/);
+		assert.match(row.painted(), /^─ Schedule Reminder for Nov 7, 11:15am · cancelled · ~4 tokens$/);
 	} finally {
 		await row.close();
 	}
 });
 
 for (const reason of ["fork", "missing"] as const) {
-	test(`${reason}: a saved result without an owned record shows gone and never ticks`, async () => {
+	test(`${reason}: a saved result without an owned record shows unavailable and never ticks`, async () => {
 		const row = await armedReminderRow("fullscreen", reason);
 		try {
-			assert.match(row.header(), /for Nov 7, 11:15am · gone · ~4 tokens$/);
+			assert.equal(row.header(), "○ Schedule Reminder for Nov 7, 11:15am · unavailable · ~4 tokens");
 			row.wait(60);
 			assert.equal(row.tui.requestedFrames, 0);
 		} finally {
