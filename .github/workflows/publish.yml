@@ -70,6 +70,10 @@ jobs:
           package_name="$(node -p "require('./package.json').name")"
           local_version="$(node -p "require('./package.json').version")"
           published_version="$(npm view "$package_name" version)"
+          if [[ "$local_version" == "$published_version" && -n "$(git tag --list "v$local_version" --points-at HEAD)" ]]; then
+            echo "Version $local_version is already published for $TESTED_SHA."
+            exit 0
+          fi
           release_version="$(node scripts/release-version.mjs "$local_version" "$published_version")"
 
           if [[ "$local_version" == "$published_version" ]]; then
@@ -86,14 +90,17 @@ jobs:
           echo "version=$release_version" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
+        if: steps.release.outputs.version != ''
         run: npm ci
 
       - name: Publish ${{ steps.release.outputs.version }}
+        if: steps.release.outputs.version != ''
         run: npm publish
 
   mirror:
     name: Mirror to GitHub Packages
     needs: publish
+    if: needs.publish.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -121,6 +128,7 @@ jobs:
   release:
     name: Create GitHub release
     needs: publish
+    if: needs.publish.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
