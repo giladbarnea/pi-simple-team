@@ -48,6 +48,8 @@ jobs:
           }
           NODE
 
+      - name: Verify release replay is a no-op
+        run: bash .github/tests/release-replay.sh
       - run: bun test
 
   real-pi:

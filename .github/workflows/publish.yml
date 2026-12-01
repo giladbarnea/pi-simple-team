@@ -1,27 +1,50 @@
 name: Publish
 
 on:
-  push:
-    branches:
-      - main
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
   group: npm-publish
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  id-token: write
-
 jobs:
   publish:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    env:
+      TESTED_SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.workflow_run.head_sha }}
     outputs:
       version: ${{ steps.release.outputs.version }}
     steps:
+      - name: Verify Tests passed for the dispatched commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$TESTED_SHA" -f per_page=1 \
+            --jq '.workflow_runs[0].conclusion')"
+          if [[ "$conclusion" != success ]]; then
+            echo "::error::No successful Tests run for main at $TESTED_SHA."
+            exit 1
+          fi
+
       - uses: actions/checkout@v6
         with:
+          ref: ${{ env.TESTED_SHA }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v6
@@ -36,13 +59,25 @@ jobs:
         run: |
           set -euo pipefail
 
-          git fetch origin main --tags
-          git checkout -B main origin/main
+          git fetch origin refs/heads/main:refs/remotes/origin/main --tags
+          if [[ "$(git rev-parse origin/main)" != "$TESTED_SHA" ]]; then
+            echo "::error::main advanced beyond tested commit $TESTED_SHA."
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           package_name="$(node -p "require('./package.json').name")"
           local_version="$(node -p "require('./package.json').version")"
+          already_published=false
+          if [[ -n "$(git tag --list "v$local_version" --points-at HEAD)" ]]; then
+            already_published="$(npm view "$package_name" versions --json |
+              jq -r --arg version "$local_version" 'index($version) != null')"
+          fi
+          if [[ "$already_published" == true ]]; then
+            echo "Version $local_version is already published for $TESTED_SHA."
+            exit 0
+          fi
           published_version="$(npm view "$package_name" version)"
           release_version="$(node scripts/release-version.mjs "$local_version" "$published_version")"
 
@@ -51,19 +86,26 @@ jobs:
           else
             git rev-parse "v$release_version" >/dev/null 2>&1 || git tag -a "v$release_version" -m "Release $release_version"
           fi
-          git push origin HEAD:main --follow-tags
+          if [[ "$(git rev-list -n 1 "refs/tags/v$release_version")" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Tag v$release_version does not point to the release commit."
+            exit 1
+          fi
+          git push --atomic origin HEAD:main "refs/tags/v$release_version"
 
           echo "version=$release_version" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
+        if: steps.release.outputs.version != ''
         run: npm ci
 
       - name: Publish ${{ steps.release.outputs.version }}
+        if: steps.release.outputs.version != ''
         run: npm publish
 
   mirror:
     name: Mirror to GitHub Packages
     needs: publish
+    if: needs.publish.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -91,6 +133,7 @@ jobs:
   release:
     name: Create GitHub release
     needs: publish
+    if: needs.publish.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write

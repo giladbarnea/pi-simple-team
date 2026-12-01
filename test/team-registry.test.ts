@@ -1277,6 +1277,10 @@ test("team_shutdown during a pending addition stops the team and leaves it dorma
 	}
 });
 
+// Serial launches under CPU contention need a per-child budget, plus one share
+// for shutdown, delivery and cleanup. The loaded runs took up to 29 seconds total.
+const fakePiLaunchBudgetMilliseconds = 7_500;
+
 test("failed team_add_teammates waits for only its newly started processes to exit", async () => {
 	const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-add-rollback-test-"));
 	const agentDirectory = path.join(temporaryDirectory, "agent");
@@ -1331,7 +1335,7 @@ test("failed team_add_teammates waits for only its newly started processes to ex
 		restoreAgentDirectory();
 		fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 	}
-});
+}, (3 + 1) * fakePiLaunchBudgetMilliseconds);
 
 test("a later same-project session resumes selected and all stopped teammates without losing session identity", async () => {
 	const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-resume-test-"));
@@ -1463,7 +1467,7 @@ test("a later same-project session resumes selected and all stopped teammates wi
 		restoreAgentDirectory();
 		fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 	}
-});
+}, (5 + 1) * fakePiLaunchBudgetMilliseconds);
 
 test("a failed selective resume leaves members that were already running alive", async () => {
 	const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-selective-resume-rollback-test-"));
@@ -1517,7 +1521,7 @@ test("a failed selective resume leaves members that were already running alive",
 		restoreAgentDirectory();
 		fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 	}
-});
+}, (4 + 1) * fakePiLaunchBudgetMilliseconds);
 
 test("team_list reports the live lease and exact dormant expiry", async () => {
 	const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-list-lifecycle-test-"));
@@ -1614,7 +1618,7 @@ test("team_list reports each member's live runtime state", async () => {
 		restoreAgentDirectory();
 		fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 	}
-});
+}, (3 + 1) * fakePiLaunchBudgetMilliseconds);
 
 /** Main runs team "durable" with an idle teammate and a working one, and has stopped team "parked" on purpose. Both durable teammates have saved conversations. */
 async function startDurableTeams(host: ExtensionHost, root: string): Promise<{ idlerFile: string; workerFile: string }> {
@@ -1688,7 +1692,7 @@ for (const [shutdownReason, startReason] of [["quit", "startup"], ["reload", "re
 				content: `${reattachedIntroduction}\nTeam "durable" (team ID: main-restart-durable): idler, worker.\n\nThese were working when your session stopped: worker (team "durable"). Message each one to continue.`,
 			}]);
 		});
-	});
+	}, (5 + 1) * fakePiLaunchBudgetMilliseconds);
 }
 
 test("after main's process dies without shutting down, its next start reattaches the teammates that were running, except Herdr pane teammates", async () => {
@@ -1718,7 +1722,7 @@ test("after main's process dies without shutting down, its next start reattaches
 			`${reattachedIntroduction}\nTeam "durable" (team ID: main-restart-durable): worker.\n\nThese were working when your session stopped: worker (team "durable"). Message each one to continue.\n\nNot reattached, because a Herdr pane teammate may still be running in its pane: idler (team "durable"). Check its pane before you use team_resume.`,
 		]);
 	});
-});
+}, (4 + 1) * fakePiLaunchBudgetMilliseconds);
 
 for (const ending of ["quit", "crash"] as const) {
 	test(`after a ${ending}, the main that was running a team reattaches it, not the main that created it and stopped it`, async () => {
@@ -2222,4 +2226,4 @@ test("Team Resume and Team Add results render each teammate's resolved facts", a
 		restoreAgentDirectory();
 		fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 	}
-});
+}, (4 + 1) * fakePiLaunchBudgetMilliseconds);

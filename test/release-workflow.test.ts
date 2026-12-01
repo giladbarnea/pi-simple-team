@@ -41,7 +41,7 @@ function prepareRelease(localVersion: string, publishedVersion: string): { statu
 		assert.ok(script, "The workflow must expose its actual release preparation step.");
 		const result = spawnSync("bash", ["-c", script], {
 			cwd: checkout, encoding: "utf8",
-			env: { ...process.env, PATH: `${binaries}${path.delimiter}${process.env.PATH}`, GITHUB_OUTPUT: outputFile, TEST_PUBLISHED_VERSION: publishedVersion },
+			env: { ...process.env, PATH: `${binaries}${path.delimiter}${process.env.PATH}`, GITHUB_OUTPUT: outputFile, TEST_PUBLISHED_VERSION: publishedVersion, TESTED_SHA: run("git", ["rev-parse", "HEAD"]) },
 		});
 		const version = (JSON.parse(fs.readFileSync(path.join(checkout, "package.json"), "utf8")) as { version: string }).version;
 		const tag = spawnSync("git", ["--git-dir", remote, "show", `v${version}:package.json`], { encoding: "utf8" });
