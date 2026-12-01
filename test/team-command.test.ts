@@ -45,6 +45,7 @@ class TeamCommandHost {
 		const ui = {
 			theme: identityTheme,
 			notify: (message: string) => this.notifications.push(message),
+			setWidget: () => undefined,
 			custom: async (
 				factory: (tui: TUI, theme: typeof identityTheme, keybindings: unknown, done: (value: unknown) => void) => Component,
 				settings: OverlaySettings,
