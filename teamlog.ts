@@ -79,20 +79,44 @@ const MINUTE_MILLISECONDS = 60_000;
 const HOUR_MILLISECONDS = 60 * MINUTE_MILLISECONDS;
 const DAY_MILLISECONDS = 24 * HOUR_MILLISECONDS;
 const WEEK_MILLISECONDS = 7 * DAY_MILLISECONDS;
-const MONTH_MILLISECONDS = 30 * DAY_MILLISECONDS;
+export const MONTH_MILLISECONDS = 30 * DAY_MILLISECONDS;
+
+const ELAPSED_TIERS = [
+	{ until: HOUR_MILLISECONDS, step: MINUTE_MILLISECONDS },
+	{ until: 4 * HOUR_MILLISECONDS, step: MINUTE_MILLISECONDS },
+	{ until: DAY_MILLISECONDS, step: HOUR_MILLISECONDS },
+	{ until: 2 * DAY_MILLISECONDS, step: HOUR_MILLISECONDS },
+	{ until: WEEK_MILLISECONDS, step: DAY_MILLISECONDS },
+	{ until: MONTH_MILLISECONDS, step: WEEK_MILLISECONDS },
+	{ until: Infinity, step: MONTH_MILLISECONDS },
+] as const;
+
+/** @example nextElapsedChange(5 * 3_600_000, false) // { delay: 3_600_000, resolution: 3_600_000 } */
+export function nextElapsedChange(elapsedMilliseconds: number, approaching: boolean): { delay: number; resolution: number } {
+	const index = ELAPSED_TIERS.findIndex(({ until }) => elapsedMilliseconds < until);
+	const { until, step } = ELAPSED_TIERS[index]!;
+	if (approaching) {
+		if (elapsedMilliseconds < 2 * MINUTE_MILLISECONDS) return { delay: elapsedMilliseconds, resolution: step };
+		const lower = index === 0 ? 0 : ELAPSED_TIERS[index - 1]!.until;
+		const boundary = Math.max(lower, Math.floor(elapsedMilliseconds / step) * step);
+		const crossesTier = boundary === lower;
+		return { delay: elapsedMilliseconds - boundary + 1, resolution: crossesTier ? ELAPSED_TIERS[Math.max(0, index - 1)]!.step : step };
+	}
+	return { delay: Math.min(until - elapsedMilliseconds, step - elapsedMilliseconds % step), resolution: step };
+}
 
 /** formatElapsed(12 * 60_000) === "12m"; formatElapsed(33 * 3_600_000) === "1d 9h"; formatElapsed(5 * 86_400_000) === "5d" */
 function formatElapsed(elapsedMilliseconds: number): string {
-	if (elapsedMilliseconds < HOUR_MILLISECONDS) return `${Math.max(1, Math.floor(elapsedMilliseconds / MINUTE_MILLISECONDS))}m`;
+	const tier = ELAPSED_TIERS.findIndex(({ until }) => elapsedMilliseconds < until);
 	const hours = Math.floor(elapsedMilliseconds / HOUR_MILLISECONDS);
-	if (elapsedMilliseconds < 4 * HOUR_MILLISECONDS) {
-		const minutes = Math.floor((elapsedMilliseconds % HOUR_MILLISECONDS) / MINUTE_MILLISECONDS);
-		return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+	switch (tier) {
+		case 0: return `${Math.max(1, Math.floor(elapsedMilliseconds / MINUTE_MILLISECONDS))}m`;
+		case 1: return `${hours}h ${String(Math.floor((elapsedMilliseconds % HOUR_MILLISECONDS) / MINUTE_MILLISECONDS)).padStart(2, "0")}m`;
+		case 2: return `${hours}h`;
+		case 3: return `1d ${hours - 24}h`;
+		case 4: return `${Math.floor(elapsedMilliseconds / DAY_MILLISECONDS)}d`;
+		case 5: return `${Math.floor(elapsedMilliseconds / WEEK_MILLISECONDS)}w`;
 	}
-	if (elapsedMilliseconds < DAY_MILLISECONDS) return `${hours}h`;
-	if (elapsedMilliseconds < 2 * DAY_MILLISECONDS) return `1d ${Math.floor((elapsedMilliseconds % DAY_MILLISECONDS) / HOUR_MILLISECONDS)}h`;
-	if (elapsedMilliseconds < WEEK_MILLISECONDS) return `${Math.floor(elapsedMilliseconds / DAY_MILLISECONDS)}d`;
-	if (elapsedMilliseconds < MONTH_MILLISECONDS) return `${Math.floor(elapsedMilliseconds / WEEK_MILLISECONDS)}w`;
 	return `${Math.floor(elapsedMilliseconds / MONTH_MILLISECONDS)}mo`;
 }
 

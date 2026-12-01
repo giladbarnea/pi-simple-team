@@ -394,7 +394,7 @@ class ExtensionHost {
 			bold: (text: string) => text,
 			fg: (token: string, text: string) => view.plain ? text : `«${token}:${text}»`,
 		};
-		return tool.renderResult(result, { expanded: view.expanded ?? false }, theme, { args, isError: view.isError }).render(view.width ?? 300);
+		return tool.renderResult(result, { expanded: view.expanded ?? false }, theme, { args, isError: view.isError, toolCallId: "test-call" }).render(view.width ?? 300);
 	}
 
 	async shutdown(): Promise<void> {
@@ -659,9 +659,9 @@ describe("schedule_reminder", () => {
 			const reminder = host.tools.get("schedule_reminder");
 			assert.ok(reminder, "Managers must receive the reminder tool.");
 			assert.equal(reminder.promptSnippet, undefined, "Reminder guidance must not occupy a separate system-prompt snippet.");
-			assert.match(reminder.description, /one-shot.*next reminder after each check/s, "The tool description must explain one-shot and periodic usage.");
+			assert.match(reminder.description, /one-shot.*before ending your turn.*arm the next after each check/s, "The tool description must explain one-shot and periodic usage.");
 			const result = await host.execute("team_spawn", { teamName: "reminder-guidance", commonPrompt: "Work.", teammates: [{ name: "worker", systemPrompt: "Work.", model: "fake/fake-model" }] });
-			assert.match(String(result.instruction), /Ask the user/, "A successful start must offer the user oversight checks.");
+			assert.match(String(result.instruction), /Ask the leader/, "A successful start must offer the leader oversight checks.");
 			assert.match(String(result.instruction), /minutes/, "The oversight offer must suggest an interval in minutes.");
 			assert.doesNotMatch(host.tools.get("team_spawn")?.description ?? "", /15 minutes|polling/, "Post-start guidance must not remain in the invocation description.");
 		} finally {
@@ -678,14 +678,17 @@ describe("schedule_reminder", () => {
 			const tool = host.tools.get("schedule_reminder");
 			assert.equal(tool?.renderShell, "self", "Expected schedule_reminder to replace Pi's default tool shell.");
 			assert.equal(typeof tool?.renderCall, "function", "Expected schedule_reminder to render its pending call.");
-			const result = await host.executeResult("schedule_reminder", args);
-			const lines = host.renderResult("schedule_reminder", result, args);
+			// Armed at 23:45 UTC, so the due time falls after midnight: a row that is not live always carries its date.
+			let lines: string[] = [];
+			await atLocalTime("UTC", "2026-11-07T23:45:00Z", async () => {
+				lines = host.renderResult("schedule_reminder", await host.executeResult("schedule_reminder", args), args);
+			});
 			const output = lines.join("\n");
 
 			assert.equal(lines.length, 2, `Expected one stat line and one message line. Got: ${output}`);
 			assert.match(lines[0]!, /Schedule Reminder/, `Expected the tool label in the stat line. Got: ${lines[0]}`);
-			assert.match(lines[0]!, /in 30 minutes/, `Expected the relative delay in the stat line. Got: ${lines[0]}`);
-			assert.match(lines[0]!, new RegExp(`${args.message.length} chars`), `Expected the message size in the stat line. Got: ${lines[0]}`);
+			assert.match(lines[0]!, /for Nov 8, 12:15am/, `Expected the dated due time in the stat line. Got: ${lines[0]}`);
+			assert.match(lines[0]!, /~9 tokens/, `Expected the estimated message size in the stat line. Got: ${lines[0]}`);
 			assert.match(lines[1]!, /▌/, `Expected the reminder message behind the shared quote bar. Got: ${lines[1]}`);
 			assert.match(lines[1]!, new RegExp(args.message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `Expected the custom reminder message in the body. Got: ${lines[1]}`);
 			assert.doesNotMatch(output, /scheduledAt|"message"|[{}]/, `Expected no raw result JSON. Got: ${output}`);

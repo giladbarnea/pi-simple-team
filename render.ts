@@ -1,3 +1,4 @@
+import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { Markdown, type MarkdownTheme, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 import { padVisible, stableRenderWidth, visibleLength } from "./render-support/ansi.ts";
@@ -7,7 +8,8 @@ import { parseContextWindowReport } from "./context-window.ts";
 import { stackPrefix, toolLabel, treeConnector, treeStem } from "./render-support/theme.ts";
 import { commandExit, plural, renderPendingCall, textContent } from "./render-support/text.ts";
 import { piModelName } from "./model-names.ts";
-import { futureTime, logRowTime, monthDay, relativeTime, timeOfDay, type TeamLogEntry } from "./teamlog.ts";
+import type { ReminderRedrawClock } from "./reminder-clock.ts";
+import { futureTime, logRowTime, MONTH_MILLISECONDS, monthDay, nextElapsedChange, relativeTime, timeOfDay, type TeamLogEntry } from "./teamlog.ts";
 import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, inlineFact, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
 
 export { actorHueToken, statusWordToken, type TeammateView };
@@ -419,15 +421,109 @@ export function teamShutdownLines(theme: ThemeLike, team: string, teammates: Age
 	return [header, `${treeConnector(theme, "└")}${agentsWithContext(theme, teammates, roster, glyphs().dot)}`];
 }
 
+/** @example reminderTokenCount("Check the build.") // "~4 tokens" */
+function reminderTokenCount(message: string): string {
+	const count = estimateTokens({ role: "user", content: message, timestamp: 0 });
+	return `~${plural(count, "token")}`;
+}
+
+function reminderBody(theme: ThemeLike, target: string, message: string, count = reminderTokenCount(message)): string {
+	return callBody(theme, "Schedule Reminder", target, message ? [theme.fg("muted", count)] : []);
+}
+
 function reminderCallBody(theme: ThemeLike, args: Record<string, unknown>): string {
 	const delayMinutes = args.delayMinutes;
 	const message = typeof args.message === "string" ? args.message : "";
-	const target = typeof delayMinutes === "number" ? theme.fg("accent", `in ${plural(delayMinutes, "minute")}`) : "";
-	return callBody(theme, "Schedule Reminder", target, message ? [theme.fg("muted", formatCharCount(message.length))] : []);
+	return reminderBody(theme, typeof delayMinutes === "number" ? theme.fg("accent", `in ${plural(delayMinutes, "minute")}`) : "", message);
 }
 
-export function scheduleReminderLines(theme: ThemeLike, options: { delayMinutes: number; message: string; expanded: boolean }): TeamLine[] {
-	const header = `${stackPrefix(theme)}${reminderCallBody(theme, options)}`;
+/**
+ * @example dueTimeLabels(new Date("2026-11-07T09:15:00Z")) // in Asia/Jerusalem: { time: "11:15am", dated: "Nov 7, 11:15am" }
+ */
+function dueTimeLabels(due: Date): { time: string; dated: string } {
+	// Date's local English month abbreviation and clock fields avoid an Intl formatter per row.
+	const hour = due.getHours();
+	const time = `${hour % 12 || 12}:${String(due.getMinutes()).padStart(2, "0")}${hour < 12 ? "am" : "pm"}`;
+	return { time, dated: `${due.toDateString().slice(4, 7)} ${due.getDate()}, ${time}` };
+}
+
+type ReminderRowState = "pending" | "delivered" | "cancelled" | "gone";
+
+/** @example relativeDue(0, 0) // "due now" */
+function relativeDue(dueMilliseconds: number, now: number): string {
+	if (now < dueMilliseconds) return futureTime(dueMilliseconds, now);
+	const relative = relativeTime(dueMilliseconds, now);
+	return relative === "just now" ? "due now" : relative;
+}
+
+/**
+ * A completed reminder row. While live in fullscreen: its due time (dated only when due on another day) and how long until or since it.
+ * Otherwise its dated due time, which never changes, so a regular-mode row never redraws.
+ */
+class ReminderResultView {
+	private live?: boolean;
+	private dated?: boolean;
+	private nextChange = Infinity;
+	private state?: ReminderRowState;
+	private resolution = 0;
+	private lines?: TeamLines;
+	private readonly dueDayStart: number;
+	private readonly dueDayEnd: number;
+	private readonly count: string;
+	private readonly labels: ReturnType<typeof dueTimeLabels>;
+
+	constructor(
+		private readonly theme: ThemeLike,
+		private readonly dueMilliseconds: number,
+		private readonly message: string,
+		private readonly expanded: boolean,
+		private readonly clock: ReminderRedrawClock,
+		private readonly reminderState: () => ReminderRowState,
+		private readonly withinLiveWindow: () => boolean,
+	) {
+		const due = new Date(dueMilliseconds);
+		this.labels = dueTimeLabels(due);
+		this.dueDayStart = due.setHours(0, 0, 0, 0);
+		this.dueDayEnd = due.setDate(due.getDate() + 1);
+		this.count = reminderTokenCount(message);
+	}
+
+	invalidate(): void {
+		this.lines = undefined;
+	}
+
+	render(width: number): string[] {
+		const now = Date.now();
+		const elapsed = now - this.dueMilliseconds;
+		const state = this.reminderState();
+		const live = this.clock.fullscreen && (state === "pending" || state === "delivered") && elapsed < MONTH_MILLISECONDS && this.withinLiveWindow();
+		const sameDay = now >= this.dueDayStart && now < this.dueDayEnd;
+		const dated = !live || !sameDay;
+		if (live !== this.live || dated !== this.dated || state !== this.state || now >= this.nextChange || !this.lines) {
+			const timeToken = state === "gone" ? "dim" : state === "pending" ? "accent" : "muted";
+			const dueTime = this.theme.fg(timeToken, `for ${dated ? this.labels.dated : this.labels.time}`);
+			const suffix = state === "gone" ? "gone" : live ? relativeDue(this.dueMilliseconds, now) : "";
+			const target = suffix ? `${dueTime}${dimDot(this.theme)}${this.theme.fg(timeToken, suffix)}` : dueTime;
+			const timing = live ? nextElapsedChange(Math.abs(elapsed), elapsed < 0) : undefined;
+			this.nextChange = timing ? now + timing.delay : Infinity;
+			this.resolution = timing?.resolution ?? 0;
+			this.live = live;
+			this.dated = dated;
+			this.state = state;
+			this.lines = new TeamLines(scheduleReminderLines(this.theme, { target, message: this.message, expanded: this.expanded, count: this.count, timeToken }), this.expanded ? "wrap" : "clip");
+		}
+		if (live) {
+			const nextDayChange = now < this.dueDayStart ? this.dueDayStart : sameDay ? this.dueDayEnd : Infinity;
+			this.clock.requestAt(this.nextChange, now, this.resolution);
+			this.clock.requestAt(Math.min(nextDayChange, this.dueMilliseconds + MONTH_MILLISECONDS), now);
+		}
+		return this.lines.render(width);
+	}
+}
+
+function scheduleReminderLines(theme: ThemeLike, options: { target: string; message: string; expanded: boolean; count: string; timeToken: "accent" | "muted" | "dim" }): TeamLine[] {
+	const prefix = options.timeToken === "accent" ? stackPrefix(theme) : theme.fg(options.timeToken, glyphs().bullet);
+	const header = `${prefix}${reminderBody(theme, options.target, options.message, options.count)}`;
 	const lineLimit = options.expanded ? Number.POSITIVE_INFINITY : SEND_PREVIEW_LINES;
 	return [header, ...quotedBody(theme, options.message, { lineLimit, barToken: "muted" })];
 }
@@ -912,19 +1008,16 @@ export function renderReminderToolResult(
 	options: { expanded: boolean },
 	theme: ThemeLike,
 	context: ToolRenderContextLike,
-): TeamLines {
+	clock: ReminderRedrawClock,
+	reminderState: () => ReminderRowState,
+	withinLiveWindow: () => boolean,
+): TeamLines | ReminderResultView {
 	const args = (context?.args ?? {}) as Record<string, unknown>;
 	if (context?.isError || result?.isError) {
 		return new TeamLines(errorLines(theme, reminderCallBody(theme, args), textContent(result)), options.expanded ? "wrap" : "clip");
 	}
-	return new TeamLines(
-		scheduleReminderLines(theme, {
-			delayMinutes: args.delayMinutes as number,
-			message: args.message as string,
-			expanded: options.expanded,
-		}),
-		options.expanded ? "wrap" : "clip",
-	);
+	const details = result.details as { scheduledAt: string; message: string };
+	return new ReminderResultView(theme, Date.parse(details.scheduledAt), details.message, options.expanded, clock, reminderState, withinLiveWindow);
 }
 
 interface ReminderClock {

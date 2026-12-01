@@ -89,6 +89,7 @@ function makeContext(sessionId: string, projectDirectory: string, modelRegistry 
 	return {
 		cwd: projectDirectory,
 		hasUI: true,
+		ui: { setWidget: () => undefined },
 		mode: "tui",
 		shutdown: () => undefined,
 		scopedModels: [],
