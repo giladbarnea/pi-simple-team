@@ -239,14 +239,24 @@ attachmentTest("self, fork conflicts, foreign projects and invalid files refuse 
 	});
 }, 20000);
 
-for (const operation of ["spawn", "add"] as const) for (const source of ["saved file", "unreadable candidate", "registry reservation"] as const) attachmentTest(`${operation} refuses a foreign-only exact ID (${source}) before reserving or launching any teammate`, async () => {
+for (const operation of ["spawn", "add"] as const) for (const source of ["saved file", "unreadable candidate", "invalid cwd in renamed file", "registry reservation"] as const) attachmentTest(`${operation} refuses a foreign-only exact ID (${source}) before reserving or launching any teammate`, async () => {
 	await withMain(async (main, directory) => {
 		const foreignProject = path.join(directory, "foreign");
 		fs.mkdirSync(foreignProject);
 		const foreign = ordinarySession(foreignProject, "foreign-only");
-		const foreignFile = foreign.getSessionFile()!;
+		let foreignFile = foreign.getSessionFile()!;
+		if (source === "invalid cwd in renamed file") {
+			const renamed = foreignFile.replace(/_foreign-only\.jsonl$/, "_old-name.jsonl");
+			assert.notEqual(renamed, foreignFile);
+			const [header, ...history] = fs.readFileSync(foreignFile, "utf8").split("\n");
+			const originalHeader = JSON.parse(header) as JsonRecord;
+			assert.equal(originalHeader.id, "foreign-only");
+			fs.unlinkSync(foreignFile);
+			fs.writeFileSync(renamed, [JSON.stringify({ ...originalHeader, cwd: null }), ...history].join("\n"));
+			foreignFile = renamed;
+		}
 		const original = fs.readFileSync(foreignFile);
-		if (source !== "saved file") fs.unlinkSync(foreignFile);
+		if (source === "unreadable candidate" || source === "registry reservation") fs.unlinkSync(foreignFile);
 		const unavailable = path.join(directory, "unavailable.jsonl");
 		if (source === "unreadable candidate") fs.symlinkSync(unavailable, foreignFile);
 		if (source === "registry reservation") {
@@ -272,14 +282,14 @@ for (const operation of ["spawn", "add"] as const) for (const source of ["saved 
 			{ name: "sibling", systemPrompt: "Wait.", session: "unused-sibling" },
 			{ name: "historian", systemPrompt: "Continue the saved conversation.", session: foreign.getSessionId() },
 		];
-		const reason = source === "unreadable candidate" ? "could not check whether that exact ID already exists. No new session was created." : "that exact ID exists in another project. No new session was created. Cross-project attachment is not supported yet.";
+		const reason = source === "unreadable candidate" || source === "invalid cwd in renamed file" ? "could not check whether that exact ID already exists. No new session was created." : "that exact ID exists in another project. No new session was created. Cross-project attachment is not supported yet.";
 		for (const startIdle of [true, false]) {
 			const attempt = operation === "spawn" ? main.spawn(teammates, "imported", startIdle) : main.execute("team_add_teammates", { team: "imported", startIdle, teammates });
 			await assert.rejects(attempt, { message: `Cannot attach session foreign-only in project ${main.projectDirectory}: ${reason}` });
 			assert.equal(main.launchCount(), 0, `No process may launch, including an idle one (startIdle: ${startIdle}).`);
 			assert.deepEqual(snapshot(), before, "No reservation or roster change may persist.");
 			assert.deepEqual(sessionFiles(), beforeFiles, "No new session file may appear.");
-			if (source === "saved file") assert.deepEqual(fs.readFileSync(foreignFile), original, "The original session must stay byte-identical.");
+			if (source === "saved file" || source === "invalid cwd in renamed file") assert.deepEqual(fs.readFileSync(foreignFile), original, "The original session must stay byte-identical.");
 			if (source === "unreadable candidate") assert.equal(fs.readlinkSync(foreignFile), unavailable);
 		}
 	});

@@ -22,7 +22,7 @@ function sessionDirectoryEntries(directory: string, mayBeMissing: boolean): fs.D
 	}
 }
 
-function readStoredSessionHeader(file: string): { id: string; cwd: string } {
+function readStoredSessionHeader(file: string): { id: string; cwd: unknown } {
 	const descriptor = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
 	try {
 		const buffer = Buffer.allocUnsafe(4096);
@@ -38,7 +38,7 @@ function readStoredSessionHeader(file: string): { id: string; cwd: string } {
 			const firstLine = lines.find((line) => line.trim());
 			if (firstLine) {
 				const header = JSON.parse(firstLine) as FileEntry | null;
-				if (header?.type === "session" && typeof header.id === "string" && typeof header.cwd === "string" && path.isAbsolute(header.cwd)) return header;
+				if (header?.type === "session" && typeof header.id === "string") return header;
 				break;
 			}
 			if (count === 0) break;
@@ -49,7 +49,8 @@ function readStoredSessionHeader(file: string): { id: string; cwd: string } {
 	}
 }
 
-function storedSessionProject(cwd: string): string {
+function storedSessionProject(cwd: unknown): string {
+	if (typeof cwd !== "string" || !path.isAbsolute(cwd)) throw new Error("Invalid Pi session cwd");
 	try {
 		return canonicalProjectDirectory(cwd);
 	} catch (error) {
@@ -81,8 +82,8 @@ function resolveBareSessionFile(id: string, projectDirectory: string): string | 
 				if (storedSessionProject(header.cwd) === projectDirectory) return file;
 				foreign = true;
 			} catch {
-				const filenameId = standardSessionFilename.exec(entry.name)?.[1];
-				uncertain ||= header?.id === id || filenameId === undefined || filenameId === id;
+				const candidateId = header?.id ?? standardSessionFilename.exec(entry.name)?.[1];
+				uncertain ||= candidateId === undefined || candidateId === id;
 			}
 		}
 	}
