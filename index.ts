@@ -99,6 +99,7 @@ interface TeammateState {
 	paneId?: string;
 	deliveryUrl?: string;
 	lifecycleStart?: "settings update" | "resume";
+	pendingSettingsUpdates: number;
 	ready?: Promise<void>;
 	resolveReady?: () => void;
 	rejectReady?: (error: Error) => void;
@@ -784,6 +785,7 @@ function createTeammateState(teammateSpec: Teammate, attachment?: ReturnType<typ
 		alive: true,
 		active: false,
 		pendingTurnDeliveries: 0,
+		pendingSettingsUpdates: 0,
 		deliveryQueue: Promise.resolve(),
 	};
 }
@@ -971,6 +973,10 @@ function applyTeammateSettings(teammate: TeammateState, update: TeammateUpdate, 
 	teammate.piCliArgs = update.piCliArgs ?? teammate.piCliArgs;
 }
 
+function requireCurrentTeammate(team: TeamState, teammate: TeammateState): void {
+	if (team.members.get(teammate.name) !== teammate) throw new Error("The team is no longer active");
+}
+
 function requireNoLifecycleStart(teammate: TeammateState): void {
 	if (teammate.lifecycleStart) throw new Error(`Teammate "${teammate.name}" has a ${teammate.lifecycleStart} in progress. Retry after it finishes.`);
 }
@@ -981,10 +987,12 @@ function requireNoLifecycleStart(teammate: TeammateState): void {
  * A teammate without a saved session restarts empty and gets its briefing staged again, as team_resume does.
  */
 async function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate, liveUpdate: NonNullable<ChildStartOptions["liveUpdate"]> = "immediate"): Promise<void> {
+	requireCurrentTeammate(team, teammate);
 	requireNoLifecycleStart(teammate);
 	teammate.lifecycleStart = "settings update";
 	const restart = teammate.deliveryQueue.then(async () => {
 		const herdrParentPaneId = teammate.transport === "herdr" ? await validateHerdrAvailability() : undefined;
+		requireCurrentTeammate(team, teammate);
 		const sessionFile = sessionFileForResume(teammate);
 		const statusBefore = team.statuses.get(teammate.name)!;
 		const stoppedTeams = activeManagedTeams(team, teammate).map((manifest) => ({ name: manifest.name, id: manifest.id }));
@@ -1040,6 +1048,7 @@ function applyHeldUpdate(team: TeamState, teammate: TeammateState): void {
 			notifyOwner(team, teammate, errorMessage);
 			return;
 		}
+		if (team.members.get(teammate.name) !== teammate) return;
 		team.statuses.set(teammate.name, status("error", errorMessage));
 		notifyOwner(team, teammate, `The held settings update for teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) failed.\nCause: ${errorMessage}\nCheck the teammate's status. Use team_resume to restart it if it stopped.`);
 	});
@@ -1155,6 +1164,7 @@ async function startTeammate(
 	await stopRpcTeammate(teammate);
 	await closeHerdrPane(teammate);
 	const { settings, sessionFile, liveUpdate, signal } = startOptions;
+	if (liveUpdate) requireCurrentTeammate(team, teammate);
 	const previous = liveUpdate ? {
 		model: teammate.model, thinking: teammate.thinking,
 		extensionPaths: [...teammate.extensionPaths], piCliArgs: [...teammate.piCliArgs],
@@ -1194,16 +1204,19 @@ async function restoreFailedUpdate(team: TeamState, teammate: TeammateState, pre
 		await stopRpcTeammate(teammate);
 		await closeHerdrPane(teammate);
 		if (team.stopping || teams.get(team.id ?? team.name) !== team || !team.manifest) throw new Error("The team is no longer active");
+		requireCurrentTeammate(team, teammate);
 		if (sessionFile && (reverse.model !== undefined || reverse.thinking !== undefined)) {
 			const session = SessionManager.open(sessionFile);
 			if (reverse.model !== undefined) appendSessionModel(session, reverse.model);
 			if (reverse.thinking !== undefined) session.appendThinkingLevelChange(reverse.thinking);
 		}
 	} finally {
-		changeWorking(team, teammate, () => {
-			Object.assign(teammate, previous, { alive: false, active: false, deliveryUrl: undefined, ready: undefined, resolveReady: undefined, rejectReady: undefined });
-		});
-		team.statuses.set(teammate.name, status("stopped", "Settings update failed to start"));
+		if (team.members.get(teammate.name) === teammate) {
+			changeWorking(team, teammate, () => {
+				Object.assign(teammate, previous, { alive: false, active: false, deliveryUrl: undefined, ready: undefined, resolveReady: undefined, rejectReady: undefined });
+			});
+			team.statuses.set(teammate.name, status("stopped", "Settings update failed to start"));
+		}
 	}
 	persistActiveTeamManifest(team);
 }
@@ -1670,7 +1683,7 @@ function reminderRemovalRefusal({ name, teammateId, sessionFile }: RemovedTeamma
 function runningRemovalRefusal(team: TeamState, teammate: TeammateState, queued: boolean): string | undefined {
 	const { name, processRecord, alive } = teammate;
 	if (teammate.transport === "herdr" && alive) return `Teammate "${name}" runs in a Herdr pane, where main cannot confirm that its Pi stops. Remove it after its Pi exits.`;
-	if (teammate.importPending || teammate.lifecycleStart || !teammate.sessionId || !teammate.sessionFile || (alive && !processRecord?.registered)) return `Teammate "${name}" is still starting. Remove it once it is ready.`;
+	if (teammate.importPending || teammate.lifecycleStart || teammate.pendingSettingsUpdates > 0 || !teammate.sessionId || !teammate.sessionFile || (alive && !processRecord?.registered)) return `Teammate "${name}" is still starting. Remove it once it is ready.`;
 	if (alive && (teammate.active || queued)) return `Teammate "${name}" is working or has queued messages. Wait until it is idle, then remove it.`;
 	const runningTeams = activeManagedTeams(team, teammate);
 	if (runningTeams.length > 0) return `Teammate "${name}" manages running teams: ${runningTeams.map((manifest) => `"${manifest.name}" (team ID: ${manifest.id})`).join(", ")}. Ask it to shut them down, then remove it.`;
@@ -1707,6 +1720,17 @@ function removeFromRunningTeam(team: TeamState, teammates: TeammateState[]): Pro
 
 function keepInterrupted(interrupted: TeamManifest["interrupted"], kept: (name: string) => boolean): TeamManifest["interrupted"] {
 	return interrupted && { ...interrupted, teammates: interrupted.teammates.filter(kept), working: interrupted.working.filter(kept) };
+}
+
+function reattachmentPlan(manifest: TeamManifest, mainSessionId: string, crashed: boolean): { interrupted?: TeamManifest["interrupted"]; inPanes: string[] } {
+	if (!crashed) return { interrupted: manifest.interrupted?.mainSessionId === mainSessionId ? manifest.interrupted : undefined, inPanes: [] };
+	const running = manifest.members.filter((member) => member.live);
+	// A Herdr pane Pi can outlive main's crash; do not start a second process on its session.
+	const background = running.filter((member) => !member.showOnHerdrPane);
+	return {
+		interrupted: { mainSessionId, teammates: background.map(({ name }) => name), working: background.filter(({ active }) => active).map(({ name }) => name) },
+		inPanes: running.filter(({ showOnHerdrPane }) => showOnHerdrPane).map(({ name }) => name),
+	};
 }
 
 function removeFromDormantTeam(current: TeamManifest, identifiers: string[]): ReturnType<typeof toolResult> {
@@ -1893,20 +1917,36 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	/** Restarts a team's interrupted teammates idle, in their own conversations and saved transports, without delivering anything. Without Herdr, a team with a pane teammate stays as saved. */
-	async function reattachTeam(manifest: TeamManifest, interrupted: NonNullable<TeamManifest["interrupted"]>, inPanes: string[], parentSession: NonNullable<TeamState["parentSession"]>): Promise<Reattachment> {
-		const reattachment: Reattachment = { teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes };
+	async function reattachTeam(initial: TeamManifest, initialNames: string[], inPanes: string[], parentSession: NonNullable<TeamState["parentSession"]>): Promise<Reattachment | undefined> {
+		const reattachment: Reattachment = { teamName: initial.name, teamId: initial.id, reattached: [], working: [], inPanes };
+		const needsHerdr = (members: TeamManifestMember[], names: string[]): boolean => members.some(({ name, showOnHerdrPane }) => showOnHerdrPane && names.includes(name));
+		const herdrRefusal = (error: unknown): Reattachment => ({ ...reattachment, error: (error as Error).message, remedy: "Start main inside Herdr to reattach it, or run team_resume to bring it back in the background." });
 		let team: TeamState | undefined;
-		const needsHerdr = manifest.members.some((member) => member.showOnHerdrPane && interrupted.teammates.includes(member.name));
+		let lease: ReturnType<typeof claimTeamLease> | undefined;
 		let herdrParentPaneId: string | undefined;
 		try {
-			herdrParentPaneId = needsHerdr ? await validateHerdrAvailability() : undefined;
+			herdrParentPaneId = needsHerdr(initial.members, initialNames) ? await validateHerdrAvailability() : undefined;
 		} catch (error) {
-			return { ...reattachment, error: (error as Error).message, remedy: "Start main inside Herdr to reattach it, or run team_resume to bring it back in the background." };
+			return herdrRefusal(error);
 		}
 		try {
-			for (const member of manifest.members.filter((member) => interrupted.teammates.includes(member.name))) checkedPiCliArgs(member, member.piCliArgs ?? []);
 			await ensureCallbackServer();
-			team = restoreTeamState(owner, pi, workingChanged, parentPiCommand, manifest, claimTeamLease(manifest.id, parentSession.id));
+			lease = claimTeamLease(initial.id, parentSession.id);
+			const crashed = lease.abandoned?.mainSessionId === parentSession.id;
+			const current = crashed ? lease.abandoned!.manifest : readTeamManifest(initial.id);
+			if (!crashed && current.state !== "dormant") return undefined;
+			const { interrupted, inPanes: currentPanes } = reattachmentPlan(current, parentSession.id, crashed);
+			reattachment.inPanes = currentPanes;
+			if (!interrupted?.teammates.length) return currentPanes.length ? reattachment : undefined;
+			const pending = pendingImportError(current);
+			if (pending) return { ...reattachment, error: pending };
+			try {
+				if (!herdrParentPaneId && needsHerdr(current.members, interrupted.teammates)) herdrParentPaneId = await validateHerdrAvailability();
+			} catch (error) {
+				return herdrRefusal(error);
+			}
+			for (const member of current.members.filter(({ name }) => interrupted.teammates.includes(name))) checkedPiCliArgs(member, member.piCliArgs ?? []);
+			team = restoreTeamState(owner, pi, workingChanged, parentPiCommand, current, lease);
 			team.parentSession = parentSession;
 			teams.set(team.id!, team);
 			const participantNames = [...team.members.keys()];
@@ -1927,8 +1967,10 @@ export default function (pi: ExtensionAPI) {
 			return { ...reattachment, reattached: interrupted.teammates, working: interrupted.working };
 		} catch (error) {
 			if (team) await shutdownTeam(team);
-			closeCallbackServerIfUnused();
 			return { ...reattachment, error: error instanceof Error ? error.message : String(error) };
+		} finally {
+			if (lease && !team) releaseTeamLease(lease);
+			closeCallbackServerIfUnused();
 		}
 	}
 
@@ -1947,15 +1989,13 @@ export default function (pi: ExtensionAPI) {
 				reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes: [], error: pending });
 				continue;
 			}
-			const running = manifest.members.filter((member) => member.live);
-			// A Herdr pane teammate is not main's child, so it can outlive main's crash; a second process on its session would corrupt it.
-			const [inPanes, reattachable] = [running.filter((member) => member.showOnHerdrPane), running.filter((member) => !member.showOnHerdrPane)];
-			const interrupted = crashed
-				? { mainSessionId, teammates: reattachable.map((member) => member.name), working: reattachable.filter((member) => member.active).map((member) => member.name) }
-				: manifest.interrupted;
-			const inPaneNames = crashed ? inPanes.map((member) => member.name) : [];
-			if (interrupted && interrupted.teammates.length > 0) reattachments.push(await reattachTeam(manifest, interrupted, inPaneNames, mainSession(context)!));
-			else if (inPaneNames.length > 0) reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes: inPaneNames });
+			const { interrupted, inPanes } = reattachmentPlan(manifest, mainSessionId, crashed);
+			if (interrupted?.teammates.length) {
+				const result = await reattachTeam(manifest, interrupted.teammates, inPanes, mainSession(context)!);
+				if (result) reattachments.push(result);
+				continue;
+			}
+			if (inPanes.length > 0) reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes });
 		}
 		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, { deliverAs: "nextTurn" });
 	});
@@ -2518,18 +2558,25 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				const held = new Set<TeammateState>();
-				for (const teammate of targets) {
-					requireNoLifecycleStart(teammate);
-					const record = teammate.processRecord!;
-					const update = updates.get(teammate.name)!;
-					if (teammateSummary(teammate).active && !params.interrupt) {
-						record.heldUpdate = update;
-						held.add(teammate);
-						continue;
+				// Reserve every target against removal, including later members and interrupt delivery waits.
+				for (const teammate of targets) teammate.pendingSettingsUpdates += 1;
+				try {
+					for (const teammate of targets) {
+						requireCurrentTeammate(team, teammate);
+						requireNoLifecycleStart(teammate);
+						const record = teammate.processRecord!;
+						const update = updates.get(teammate.name)!;
+						if (teammateSummary(teammate).active && !params.interrupt) {
+							record.heldUpdate = update;
+							held.add(teammate);
+							continue;
+						}
+						if (teammateSummary(teammate).active) await queueDelivery(team, "main", teammate, interruptForUpdateNotice(update.requested), true, false);
+						record.heldUpdate = undefined;
+						await restartWithSettings(team, teammate, update);
 					}
-					if (teammateSummary(teammate).active) await queueDelivery(team, "main", teammate, interruptForUpdateNotice(update.requested), true, false);
-					record.heldUpdate = undefined;
-					await restartWithSettings(team, teammate, update);
+				} finally {
+					for (const teammate of targets) teammate.pendingSettingsUpdates -= 1;
 				}
 				return toolResult({
 					...teamIdentity(team),

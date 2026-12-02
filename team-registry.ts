@@ -274,7 +274,7 @@ export function readTeamLeaseState(teamId: string): { state: "unclaimed" | "clai
 	};
 }
 
-function markAbandonedTeamDormant(teamId: string): void {
+function markAbandonedTeamDormant(teamId: string): TeamManifest | undefined {
 	let manifest: TeamManifest;
 	try {
 		manifest = readTeamManifest(teamId);
@@ -293,9 +293,12 @@ function markAbandonedTeamDormant(teamId: string): void {
 		shutdownAt,
 		expiresAt: new Date(Date.parse(shutdownAt) + dormantManifestRetentionMilliseconds).toISOString(),
 	});
+	return manifest;
 }
 
-function claimTeamLeaseUnderLock(teamId: string, mainSessionId: string): TeamLease {
+type ClaimedTeamLease = TeamLease & { abandoned?: { mainSessionId: string; manifest: TeamManifest } };
+
+function claimTeamLeaseUnderLock(teamId: string, mainSessionId: string): ClaimedTeamLease {
 	const filePath = leasePath(teamId);
 	const lease: TeamLease = {
 		version: 1,
@@ -306,13 +309,14 @@ function claimTeamLeaseUnderLock(teamId: string, mainSessionId: string): TeamLea
 		claimedAt: new Date().toISOString(),
 	};
 
-	let recoveredStaleLease = false;
+	let abandonedMainSessionId: string | undefined;
 	while (true) {
 		try {
 			fs.writeFileSync(filePath, `${JSON.stringify(lease, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-			if (recoveredStaleLease) {
+			if (abandonedMainSessionId !== undefined) {
 				try {
-					markAbandonedTeamDormant(teamId);
+					const manifest = markAbandonedTeamDormant(teamId);
+					if (manifest) return { ...lease, abandoned: { mainSessionId: abandonedMainSessionId, manifest } };
 				} catch (error) {
 					releaseTeamLease(lease);
 					throw error;
@@ -343,12 +347,12 @@ function claimTeamLeaseUnderLock(teamId: string, mainSessionId: string): TeamLea
 		}
 		if (currentLease.token !== existingLease.token) continue;
 
-		recoveredStaleLease = true;
+		abandonedMainSessionId = currentLease.mainSessionId;
 		fs.unlinkSync(filePath);
 	}
 }
 
-export function claimTeamLease(teamId: string, mainSessionId: string): TeamLease {
+export function claimTeamLease(teamId: string, mainSessionId: string): ClaimedTeamLease {
 	fs.mkdirSync(manifestsDirectory(), { recursive: true, mode: 0o700 });
 	const lockPath = leaseClaimLockPath(teamId);
 	try {

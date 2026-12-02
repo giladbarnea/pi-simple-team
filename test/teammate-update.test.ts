@@ -239,6 +239,74 @@ export default function (pi) {
 }
 
 realPi("team_remove_teammates", () => {
+	test("return: refuses to remove a later settings target while an earlier Pi restarts", async () => {
+		await withMain(async (main, directory) => {
+			const shutdown = holdPiShutdown(directory, 5000);
+			const restartMarker = path.join(directory, "replacement-started");
+			const replacementExtension = path.join(directory, "mark-replacement.ts");
+			fs.writeFileSync(replacementExtension, `import { writeFileSync } from "node:fs";\nexport default () => writeFileSync(${JSON.stringify(restartMarker)}, "");\n`);
+			await main.spawn(false, [{ name: "x", canManageOwnTeams: true, extensionPaths: [shutdown.extensionPath] }, { name: "y" }, { name: "z" }]);
+			const before = await finishFirstTurns(main, ["x", "y", "z"]);
+			const member = before.get("y")!;
+			const update = main.execute("team_update_teammates", { teammates: [{ teammate: "x", thinking: "high" }, { teammate: "y", thinking: "high", extensionPaths: [replacementExtension] }] }).then(() => "updated", (error: Error) => error.message);
+			let retirement: string;
+			try {
+				await main.waitFor("the first settings target's held shutdown", () => fs.existsSync(shutdown.started));
+				retirement = await main.execute("team_remove_teammates", { teammates: ["y"] }).then(() => "removed", (error: Error) => error.message);
+				assert.equal(fs.existsSync(restartMarker), false, "The later target cannot have restarted yet.");
+				assert.deepEqual(fs.readFileSync(member.teammate.sessionFile), member.sessionBytes);
+			} finally {
+				shutdown.release();
+			}
+			const updated = await update;
+			assert.deepEqual(await main.listed("z"), before.get("z")!.teammate);
+			assert.deepEqual(fs.readFileSync(before.get("z")!.teammate.sessionFile), before.get("z")!.sessionBytes);
+			assert.deepEqual({ retirement, updated }, {
+				retirement: 'Teammate "y" is still starting. Remove it once it is ready. Nothing was removed.', updated: "updated",
+			}, `Replacement launched: ${fs.existsSync(restartMarker)}; retired status: ${JSON.stringify(await main.statusOf("y"))}; selected history changed: ${!fs.readFileSync(member.teammate.sessionFile).equals(member.sessionBytes)}`);
+			assert.equal((await main.listed("y")).thinking, "high");
+			const updatedHistory = fs.readFileSync(member.teammate.sessionFile);
+			await main.execute("team_remove_teammates", { teammates: ["y"] });
+			assert.equal(await main.statusOf("y"), undefined);
+			assert.deepEqual(fs.readFileSync(member.teammate.sessionFile), updatedHistory);
+		});
+	}, 45_000);
+
+	test.skipIf(process.platform !== "linux")("return: automatic reattachment does not start a member removed before acquisition", async () => {
+		await withMain(async (main, directory) => {
+			const retired = writeProcessIdRecorder(directory);
+			await main.spawn(false, [{ name: "x", showOnHerdrPane: true }, { name: "y", extensionPaths: [retired.extensionPath] }]);
+			const before = await finishFirstTurns(main, ["x", "y"]);
+			const member = before.get("y")!;
+			const originalProcessId = fs.readFileSync(retired.processIdFile, "utf8");
+			await main.stopForQuit();
+			const saved = savedTeam(main);
+			assert.deepEqual(saved.interrupted?.teammates, ["x", "y"]);
+
+			const command = path.join(directory, "bin", "herdr");
+			const availabilityStarted = path.join(directory, "availability-started");
+			const releaseAvailability = path.join(directory, "release-availability");
+			fs.renameSync(command, `${command}-fixture`);
+			fs.writeFileSync(command, `#!/bin/sh\nif [ "$1" = status ]; then\n  : > '${availabilityStarted}'\n  until [ -f '${releaseAvailability}' ]; do sleep 0.01; done\nfi\nexec "${command}-fixture" "$@"\n`, { mode: 0o755 });
+			const start = main.restartMain();
+			void start.catch(() => undefined);
+			try {
+				await main.waitFor("startup to reach Herdr before claiming the team", () => fs.existsSync(availabilityStarted));
+				await main.execute("team_remove_teammates", { team: saved.id, teammates: ["y"] });
+				assert.deepEqual(savedTeam(main).interrupted?.teammates, ["x"]);
+			} finally {
+				fs.writeFileSync(releaseAvailability, "");
+				await start;
+			}
+			assert.deepEqual((await main.roster()).map(({ name, live, active }) => [name, live, active]), [["x", true, false]]);
+			assert.equal((await main.listed()).teammateId, before.get("x")!.teammate.teammateId);
+			assert.equal(fs.readFileSync(retired.processIdFile, "utf8"), originalProcessId, "The retired Pi must not be launched.");
+			assert.deepEqual(fs.readFileSync(member.teammate.sessionFile), member.sessionBytes);
+			assert.equal(await main.statusOf("y"), undefined);
+			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x"]);
+		}, true);
+	}, 25_000);
+
 	test("waits for an idle background Pi to exit before removing its membership", async () => {
 		await withMain(async (main, directory) => {
 			const selected = writeProcessIdRecorder(directory);
