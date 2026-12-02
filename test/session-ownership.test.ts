@@ -123,6 +123,7 @@ describe("recursive team oversight", () => {
 					"team_add_teammates",
 					"team_list",
 					"team_resume",
+					"team_remove_teammates",
 					"team_shutdown",
 					"team_spawn",
 					"team_update_teammates",
