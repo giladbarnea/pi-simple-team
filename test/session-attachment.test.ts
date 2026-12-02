@@ -6,7 +6,7 @@ import { test } from "bun:test";
 import { fauxAssistantMessage, validateToolArguments } from "@earendil-works/pi-ai";
 import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import teamExtension from "../index.ts";
-import { claimTeamLease, releaseTeamLease } from "../team-registry.ts";
+import { claimTeamLease, releaseTeamLease, writeTeamManifest } from "../team-registry.ts";
 import { loadAsBunStandalonePi, useEnvironment } from "./pi-launch.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -28,9 +28,9 @@ async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, direc
 
 async function startMain(directory: string) {
 	const agentDirectory = path.join(directory, "agent");
-	const projectDirectory = path.join(directory, "project");
+	const projectDirectory = path.join(directory, "workspace", "project");
 	fs.mkdirSync(agentDirectory);
-	fs.mkdirSync(projectDirectory);
+	fs.mkdirSync(projectDirectory, { recursive: true });
 	const requests: ModelRequest[] = [];
 	const notices: string[] = [];
 	const provider = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request: Request): Promise<Response> => {
@@ -46,7 +46,8 @@ async function startMain(directory: string) {
 	const executable = Bun.which("pi");
 	assert.ok(executable, "Run attachment tests with a pinned Pi on PATH.");
 	const launcher = path.join(directory, "pi-launcher");
-	fs.writeFileSync(launcher, `#!/bin/sh\nexec '${executable.replaceAll("'", "'\\''")}' --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
+	const launches = path.join(directory, "pi-launches");
+	fs.writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$$" >> '${launches.replaceAll("'", "'\\''")}'\nexec '${executable.replaceAll("'", "'\\''")}' --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
 	const restore = useEnvironment({ PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" });
 	const tools = new Map<string, RegisteredTool>();
 	const handlers = new Map<string, Array<(event: JsonRecord, context: ExtensionContext) => Promise<void>>>();
@@ -72,6 +73,7 @@ async function startMain(directory: string) {
 	};
 	return {
 		projectDirectory, agentDirectory, requests, notices, tools, execute, emit,
+		launchCount: () => fs.existsSync(launches) ? fs.readFileSync(launches, "utf8").trimEnd().split("\n").length : 0,
 		spawn: (teammates: JsonRecord[], teamName = "imported", startIdle = true) => execute("team_spawn", { teamName, commonPrompt: "New team assignment.", startIdle, teammates }),
 		waitFor: async (condition: () => boolean | Promise<boolean>): Promise<void> => {
 			for (let attempt = 0; attempt < 1000; attempt++) {
@@ -237,6 +239,62 @@ attachmentTest("self, fork conflicts, foreign projects and invalid files refuse 
 	});
 }, 20000);
 
+for (const operation of ["spawn", "add"] as const) for (const source of ["saved file", "unreadable candidate", "invalid cwd in renamed file", "registry reservation"] as const) attachmentTest(`${operation} refuses a foreign-only exact ID (${source}) before reserving or launching any teammate`, async () => {
+	await withMain(async (main, directory) => {
+		const foreignProject = path.join(directory, "foreign");
+		fs.mkdirSync(foreignProject);
+		const foreign = ordinarySession(foreignProject, "foreign-only");
+		let foreignFile = foreign.getSessionFile()!;
+		if (source === "invalid cwd in renamed file") {
+			const renamed = foreignFile.replace(/_foreign-only\.jsonl$/, "_old-name.jsonl");
+			assert.notEqual(renamed, foreignFile);
+			const [header, ...history] = fs.readFileSync(foreignFile, "utf8").split("\n");
+			const originalHeader = JSON.parse(header) as JsonRecord;
+			assert.equal(originalHeader.id, "foreign-only");
+			fs.unlinkSync(foreignFile);
+			fs.writeFileSync(renamed, [JSON.stringify({ ...originalHeader, cwd: null }), ...history].join("\n"));
+			foreignFile = renamed;
+		}
+		const original = fs.readFileSync(foreignFile);
+		if (source === "unreadable candidate" || source === "registry reservation") fs.unlinkSync(foreignFile);
+		const unavailable = path.join(directory, "unavailable.jsonl");
+		if (source === "unreadable candidate") fs.symlinkSync(unavailable, foreignFile);
+		if (source === "registry reservation") {
+			const now = new Date().toISOString();
+			writeTeamManifest({
+				version: 2, id: "foreign-main-source", name: "source", originMainSessionId: "foreign-main", projectDirectory: foreignProject,
+				state: "active", teamPrompt: "Wait.", showOnHerdrPanes: false, createdAt: now, updatedAt: now,
+				members: [{
+					name: "reserved", session: foreign.getSessionId(), teammateId: foreign.getSessionId(), sessionFile: foreignFile,
+					systemPrompt: "Wait.", model: "local/a", thinking: "medium", forkContext: false, canManageOwnTeams: false,
+					showOnHerdrPane: false, live: false, active: false, sessionMaterialized: false, importPending: true,
+				}],
+			});
+		}
+		if (operation === "add") await main.spawn([]);
+		const registry = path.join(main.agentDirectory, "pi-simple-team", "teams-v2");
+		const snapshot = () => fs.existsSync(registry) ? fs.readdirSync(registry).sort().map((file) => [file, fs.readFileSync(path.join(registry, file), "utf8")]) : [];
+		const before = snapshot();
+		const sessionsDirectory = path.join(main.agentDirectory, "sessions");
+		const sessionFiles = () => fs.readdirSync(sessionsDirectory, { recursive: true }).filter((file) => file.endsWith(".jsonl")).sort();
+		const beforeFiles = sessionFiles();
+		const teammates = [
+			{ name: "sibling", systemPrompt: "Wait.", session: "unused-sibling" },
+			{ name: "historian", systemPrompt: "Continue the saved conversation.", session: foreign.getSessionId() },
+		];
+		const reason = source === "unreadable candidate" || source === "invalid cwd in renamed file" ? "could not check whether that exact ID already exists. No new session was created." : "that exact ID exists in another project. No new session was created. Cross-project attachment is not supported yet.";
+		for (const startIdle of [true, false]) {
+			const attempt = operation === "spawn" ? main.spawn(teammates, "imported", startIdle) : main.execute("team_add_teammates", { team: "imported", startIdle, teammates });
+			await assert.rejects(attempt, { message: `Cannot attach session foreign-only in project ${main.projectDirectory}: ${reason}` });
+			assert.equal(main.launchCount(), 0, `No process may launch, including an idle one (startIdle: ${startIdle}).`);
+			assert.deepEqual(snapshot(), before, "No reservation or roster change may persist.");
+			assert.deepEqual(sessionFiles(), beforeFiles, "No new session file may appear.");
+			if (source === "saved file" || source === "invalid cwd in renamed file") assert.deepEqual(fs.readFileSync(foreignFile), original, "The original session must stay byte-identical.");
+			if (source === "unreadable candidate") assert.equal(fs.readlinkSync(foreignFile), unavailable);
+		}
+	});
+}, 20000);
+
 attachmentTest("an uncertain pending import survives expiry and refuses explicit resume and automatic reattachment", async () => {
 	await withMain(async (main) => {
 		const session = ordinarySession(main.projectDirectory, "ordinary-uncertain");
@@ -327,14 +385,23 @@ for (const due of ["2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z"]) attachmentTe
 	});
 }, 20000);
 
-attachmentTest("spawn attaches a never-teamed exact ID, preserving history and settings and staging the new briefing without a turn", async () => {
-	await withMain(async (main) => {
+attachmentTest("spawn attaches a never-teamed exact local ID even when another project has the same ID", async () => {
+	await withMain(async (main, directory) => {
+		// These paths encode to the same standard Pi session directory.
+		const foreignProject = path.join(directory, "workspace-project");
+		fs.mkdirSync(foreignProject);
+		const foreign = ordinarySession(foreignProject, "ordinary-exact");
+		const foreignBytes = fs.readFileSync(foreign.getSessionFile()!);
+		await Bun.sleep(2);
 		const session = ordinarySession(main.projectDirectory, "ordinary-exact");
+		assert.equal(path.dirname(foreign.getSessionFile()!), path.dirname(session.getSessionFile()!));
+		assert.notEqual(foreign.getSessionFile(), session.getSessionFile());
 		const original = fs.readFileSync(session.getSessionFile()!);
 		const result = await main.spawn([{ name: "historian", systemPrompt: "Explain previous decisions.", session: session.getSessionId() }]);
 		const [member] = result.details.teammates as Member[];
 		assert.deepEqual([member.teammateId, member.sessionFile, member.contextRestored, member.model, member.thinking], ["ordinary-exact", session.getSessionFile(), true, "local/a", "low"]);
 		assert.deepEqual(fs.readFileSync(member.sessionFile).subarray(0, original.length), original, "Attachment must append without rewriting conversation history.");
+		assert.deepEqual(fs.readFileSync(foreign.getSessionFile()!), foreignBytes, "The local match must leave the foreign copy untouched.");
 		assert.equal(main.requests.length, 0, "startIdle must not wake old work.");
 		await main.execute("team_send_message", { targets: [member.teammateId], message: "What do you remember?" });
 		await main.waitFor(() => main.requests.length === 1);
@@ -367,6 +434,9 @@ attachmentTest("add attaches an absolute JSONL path and appends explicit setting
 attachmentTest("a missing exact ID uses Pi defaults and keeps that ID through a never-materialized shutdown and resume", async () => {
 	await withMain(async (main) => {
 		ordinarySession(main.projectDirectory, "short-prefix-longer");
+		const foreignProject = path.join(path.dirname(main.projectDirectory), "foreign");
+		fs.mkdirSync(foreignProject);
+		ordinarySession(foreignProject, "foreign_short-prefix");
 		const result = await main.spawn([{ name: "newcomer", systemPrompt: "Wait.", session: "short-prefix" }]);
 		const [member] = result.details.teammates as Member[];
 		assert.deepEqual([member.teammateId, member.contextRestored, member.model, member.thinking], ["short-prefix", false, "local/a", "medium"]);

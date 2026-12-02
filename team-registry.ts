@@ -224,6 +224,26 @@ export function listTeamManifests(projectDirectory: string): { manifests: TeamMa
 	return { manifests: manifests.sort((left, right) => left.id.localeCompare(right.id)), unreadable };
 }
 
+export const uncertainSessionIdRefusal = "could not check whether that exact ID already exists. No new session was created.";
+export const foreignSessionIdRefusal = "that exact ID exists in another project. No new session was created. Cross-project attachment is not supported yet.";
+
+function importManifests(directory: string): TeamManifest[] {
+	let files: string[];
+	try {
+		files = fs.readdirSync(directory);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	return files.filter((file) => file.endsWith(".json")).map((file) => parseManifest(path.join(directory, file)));
+}
+
+export function registeredSessionLocation(id: string, projectDirectory: string, manifests = importManifests(manifestsDirectory())): "local" | "foreign" | undefined {
+	const matches = manifests.filter((manifest) => manifest.members.some((member) => member.teammateId === id));
+	if (matches.some((manifest) => manifest.projectDirectory === projectDirectory)) return "local";
+	return matches.length ? "foreign" : undefined;
+}
+
 /** Checks retained ownership and reserves the import batch before any child can load its session. */
 export function reserveSessionImports(destination: TeamManifest, attachments: readonly SessionAttachment[], managing = false): void {
 	const directory = manifestsDirectory();
@@ -236,13 +256,21 @@ export function reserveSessionImports(destination: TeamManifest, attachments: re
 		throw new Error(`Session import reservation is already in progress at ${lock}; sessions ${attachments.map((attachment) => attachment.id).join(", ")} remain unclaimed by team ${destination.id}.`);
 	}
 	try {
-		const manifests = fs.readdirSync(directory).filter((file) => file.endsWith(".json")).map((file) => parseManifest(path.join(directory, file)));
+		let manifests: TeamManifest[];
+		try {
+			manifests = importManifests(directory);
+		} catch (error) {
+			const unresolved = attachments.find((attachment) => !attachment.file);
+			if (unresolved) throw new Error(`Cannot attach session ${unresolved.id} in project ${destination.projectDirectory}: ${uncertainSessionIdRefusal}`);
+			throw error;
+		}
 		const liveLeases = fs.readdirSync(directory).filter((file) => file.endsWith(".lease")).map((file) => parseLease(path.join(directory, file))).filter((lease) => processIsAlive(lease.processId));
 		const canonicalFile = (file: string): string => fs.existsSync(file) ? fs.realpathSync(file) : path.resolve(file);
 		const seen = new Set<string>();
 		for (const attachment of attachments) {
 			if (seen.has(attachment.id)) throw new Error(`Session ${attachment.id} at ${attachment.file ?? destination.projectDirectory} is selected twice for team ${destination.id}.`);
 			seen.add(attachment.id);
+			if (!attachment.file && registeredSessionLocation(attachment.id, destination.projectDirectory, manifests) === "foreign") throw new Error(`Cannot attach session ${attachment.id} in project ${destination.projectDirectory}: ${foreignSessionIdRefusal}`);
 			for (const manifest of manifests) {
 				const member = manifest.members.find((member) => (manifest.projectDirectory === destination.projectDirectory && member.teammateId === attachment.id) || (attachment.file && canonicalFile(member.sessionFile) === attachment.file));
 				const lease = readTeamLeaseState(manifest.id);
