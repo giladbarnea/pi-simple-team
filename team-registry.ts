@@ -155,6 +155,10 @@ function processIsAlive(processId: number): boolean {
 	}
 }
 
+export function readTeamManifest(teamId: string): TeamManifest {
+	return parseManifest(manifestPath(teamId));
+}
+
 export function writeTeamManifest(manifest: TeamManifest): void {
 	const directory = manifestsDirectory();
 	fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -273,7 +277,7 @@ export function readTeamLeaseState(teamId: string): { state: "unclaimed" | "clai
 function markAbandonedTeamDormant(teamId: string): void {
 	let manifest: TeamManifest;
 	try {
-		manifest = parseManifest(manifestPath(teamId));
+		manifest = readTeamManifest(teamId);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
 		throw error;

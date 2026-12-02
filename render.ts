@@ -30,7 +30,7 @@ interface ToolRenderContextLike {
 	toolCallId?: string;
 }
 
-export type TeamToolName = "team_spawn" | "team_list" | "team_resume" | "team_add_teammates" | "team_update_teammates" | "team_send_message" | "team_status" | "team_log" | "team_shutdown";
+export type TeamToolName = "team_spawn" | "team_list" | "team_resume" | "team_add_teammates" | "team_update_teammates" | "team_remove_teammates" | "team_send_message" | "team_status" | "team_log" | "team_shutdown";
 
 export interface TeamStatusView {
 	word: string;
@@ -419,7 +419,11 @@ export function teamSendLines(theme: ThemeLike, options: { targets: string[]; ag
 }
 
 export function teamShutdownLines(theme: ThemeLike, team: string, teammates: AgentContextView[], roster: string[] = []): string[] {
-	const header = headerLine(theme, "Team Shutdown", theme.fg("accent", team), [theme.fg("muted", `${plural(teammates.length, "teammate")} stopped`)]);
+	return departedTeammateLines(theme, "Team Shutdown", "stopped", team, teammates, roster);
+}
+
+function departedTeammateLines(theme: ThemeLike, label: string, outcome: string, team: string, teammates: AgentContextView[], roster: string[]): string[] {
+	const header = headerLine(theme, label, theme.fg("accent", team), [theme.fg("muted", `${plural(teammates.length, "teammate")} ${outcome}`)]);
 	if (teammates.length === 0) return [header];
 	return [header, `${treeConnector(theme, "└")}${agentsWithContext(theme, teammates, roster, glyphs().dot)}`];
 }
@@ -901,9 +905,9 @@ function callBodyFor(tool: TeamToolName, theme: ThemeLike, args: Record<string, 
 		const teammates = (args.teammates ?? []) as unknown[];
 		return callBody(theme, "Team Add", accentTeam(theme, args.team), [theme.fg("muted", plural(teammates.length, "teammate"))]);
 	}
-	if (tool === "team_update_teammates") {
+	if (tool === "team_update_teammates" || tool === "team_remove_teammates") {
 		const teammates = (args.teammates ?? []) as unknown[];
-		return callBody(theme, "Team Update", accentTeam(theme, args.team), [theme.fg("muted", plural(teammates.length, "teammate"))]);
+		return callBody(theme, tool === "team_update_teammates" ? "Team Update" : "Team Remove", accentTeam(theme, args.team), [theme.fg("muted", plural(teammates.length, "teammate"))]);
 	}
 	if (tool === "team_send_message") {
 		const message = String(args.message ?? "");
@@ -948,6 +952,9 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 	}
 	if (tool === "team_update_teammates") {
 		return teamUpdateLines(theme, String(details.teamName), details.teammates as UpdatedMemberView[], roster);
+	}
+	if (tool === "team_remove_teammates") {
+		return departedTeammateLines(theme, "Team Remove", "removed", String(details.teamName), details.removed as AgentContextView[], roster);
 	}
 	if (tool === "team_add_teammates") {
 		const memberCount = Object.keys((details.status ?? {}) as Record<string, unknown>).length;

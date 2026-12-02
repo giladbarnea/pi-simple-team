@@ -7,6 +7,7 @@ import { describe, test } from "bun:test";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { childToolNames } from "../child-tools.ts";
 import teamExtension from "../index.ts";
+import { reminderType, type ReminderRecord } from "../reminder-records.ts";
 import { canonicalProjectDirectory, claimTeamLease, listTeamManifests, writeTeamManifest } from "../team-registry.ts";
 import { loadAsBunStandalonePi, useEnvironment } from "./pi-launch.ts";
 
@@ -74,9 +75,10 @@ async function startMain(directory: string, herdr = false) {
 	});
 	const tools = new Map<string, RegisteredTool>();
 	const shutdownHandlers: Array<() => Promise<void>> = [];
+	let mainSessionId: string | undefined = "update-main";
 	const context = {
 		cwd: projectDirectory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local", id: "a" }, { provider: "local", id: "b" }] },
-		sessionManager: { getCwd: () => projectDirectory, getSessionId: () => "update-main", getSessionFile: () => path.join(directory, "main.jsonl") },
+		sessionManager: { getCwd: () => projectDirectory, getSessionId: () => mainSessionId, getSessionFile: () => path.join(directory, "main.jsonl") },
 	};
 	const loadMain = async (): Promise<void> => {
 		const starts: Array<Promise<void>> = [];
@@ -92,8 +94,12 @@ async function startMain(directory: string, herdr = false) {
 		loadAsBunStandalonePi(launcher, () => teamExtension(api));
 		await Promise.all(starts);
 	};
+	const stopForQuit = async (): Promise<void> => {
+		for (const shutdown of shutdownHandlers) await shutdown();
+	};
 	const quitMain = async (): Promise<void> => {
-		for (const shutdown of shutdownHandlers.splice(0)) await shutdown();
+		await stopForQuit();
+		shutdownHandlers.length = 0;
 		tools.clear();
 	};
 	await loadMain();
@@ -113,7 +119,8 @@ async function startMain(directory: string, herdr = false) {
 		assert.fail(`Timed out waiting for ${description}.`);
 	};
 	return {
-		modelRequests, notices, projectDirectory, agentDirectory, execute, roster, listed, statusOf, waitFor,
+		modelRequests, notices, projectDirectory, agentDirectory, execute, roster, listed, statusOf, waitFor, stopForQuit,
+		forgetSessionIdentity: () => { mainSessionId = undefined; },
 		restartMain: async () => { await quitMain(); await loadMain(); },
 		requestsFor: (name: string): ModelRequest[] => modelRequests.filter((request) => JSON.stringify(request.messages).includes(`You are ${name}, a teammate`)),
 		holdResponses: () => { holdResponses = true; },
@@ -189,6 +196,8 @@ function storeManagedTeam(main: Main, managerSessionId: string, teammateActive: 
 	fs.writeFileSync(leaseFile, JSON.stringify({ ...record, processId: lease === "stale" ? 2_147_483_000 : process.pid, mainSessionId: lease === "another main" ? "another-main-session" : managerSessionId }));
 }
 
+const savedTeam = (main: Main) => listTeamManifests(canonicalProjectDirectory(main.projectDirectory)).manifests.find((manifest) => manifest.name === teamName)!;
+
 const sessionEntries = (sessionFile: string): SessionEntry[] => fs.readFileSync(sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as SessionEntry);
 const declaredTools = (request: ModelRequest): string[] => (request.tools ?? []).map((tool) => String(tool.function?.name));
 const conversationText = (request: ModelRequest): string => request.messages.map((message) => typeof message.content === "string" ? message.content : (message.content as Array<{ text?: string }>).map((part) => part.text ?? "").join("")).join("\n");
@@ -213,6 +222,266 @@ async function holdBusyRun(main: Main, name = "x"): Promise<void> {
 }
 
 const realPi = describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1");
+
+function holdPiShutdown(directory: string, timeout: number): { extensionPath: string; started: string; release: () => void } {
+	const started = path.join(directory, "shutdown-started");
+	const allowExit = path.join(directory, "allow-exit");
+	const extensionPath = path.join(directory, "hold-shutdown.ts");
+	fs.writeFileSync(extensionPath, `import * as fs from "node:fs";
+export default function (pi) {
+	pi.on("session_shutdown", async () => {
+		fs.writeFileSync(${JSON.stringify(started)}, "");
+		const deadline = Date.now() + ${timeout};
+		while (!fs.existsSync(${JSON.stringify(allowExit)}) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+	});
+}`);
+	return { extensionPath, started, release: () => fs.writeFileSync(allowExit, "") };
+}
+
+realPi("team_remove_teammates", () => {
+	test("waits for an idle background Pi to exit before removing its membership", async () => {
+		await withMain(async (main, directory) => {
+			const selected = writeProcessIdRecorder(directory);
+			const siblingDirectory = path.join(directory, "sibling");
+			fs.mkdirSync(siblingDirectory);
+			const sibling = writeProcessIdRecorder(siblingDirectory);
+			const shutdown = holdPiShutdown(directory, 5000);
+			await main.spawn(false, [
+				{ name: "x", canManageOwnTeams: true, extensionPaths: [selected.extensionPath, shutdown.extensionPath] },
+				{ name: "y", extensionPaths: [sibling.extensionPath] },
+			]);
+			const before = (await finishFirstTurns(main, ["x", "y"])).get("x")!;
+			await main.execute("team_spawn", { teamName: "unrelated", commonPrompt: "Answer.", startIdle: true, teammates: [{ name: "z", model: "local/a", thinking: "low", systemPrompt: "Answer." }] });
+			await holdBusyRun(main, "y");
+			const selectedProcess = Number(fs.readFileSync(selected.processIdFile, "utf8"));
+			const siblingProcess = Number(fs.readFileSync(sibling.processIdFile, "utf8"));
+			const manifestDirectory = path.join(main.agentDirectory, "pi-simple-team", "teams-v2");
+			const unrelated = listTeamManifests(canonicalProjectDirectory(main.projectDirectory)).manifests.find(({ name }) => name === "unrelated")!;
+			const unrelatedFile = path.join(manifestDirectory, `${encodeURIComponent(unrelated.id)}.json`);
+			const unrelatedBefore = fs.readFileSync(unrelatedFile);
+			const siblingBefore = savedTeam(main).members.find((member) => member.name === "y");
+			assert.ok(siblingBefore);
+			assert.deepEqual((await main.roster()).map(({ name, live, active }) => [name, live, active]), [["x", true, false], ["y", true, true]]);
+			process.kill(selectedProcess, 0);
+			process.kill(siblingProcess, 0);
+
+			let settled = false;
+			const lifecycleRefusals: Promise<void>[] = [];
+			const removal = main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] });
+			void removal.then(() => { settled = true; }, () => { settled = true; });
+			try {
+				await main.waitFor("the selected Pi to enter its real shutdown", () => settled || fs.existsSync(shutdown.started));
+				if (settled) await removal;
+				assert.equal(settled, false, "Removal must not finish while the selected Pi's shutdown is held.");
+				process.kill(selectedProcess, 0);
+				assert.deepEqual((await main.roster()).map(({ name }) => name), ["x", "y"]);
+				assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x", "y"]);
+				const send = await main.execute("team_send_message", { targets: ["x"], message: "Late message." });
+				assert.equal(send.details.published, true);
+				lifecycleRefusals.push(
+					assert.rejects(main.execute("team_resume", { team: teamName, teammates: ["x"] }), /Unknown target "x"/),
+					assert.rejects(main.execute("team_update_teammates", { team: teamName, teammates: [{ teammate: "x", thinking: "high" }] }), /Unknown target "x"/),
+				);
+				for (const refusal of lifecycleRefusals) void refusal.catch(() => undefined);
+			} finally {
+				shutdown.release();
+			}
+
+			const result = JSON.parse((await removal).content[0]!.text);
+			await Promise.all(lifecycleRefusals);
+			assert.throws(() => process.kill(selectedProcess, 0), /ESRCH/, "The selected Pi must be gone before success.");
+			assert.deepEqual(result.removed, [{ name: "x", teammateId: before.teammate.teammateId, sessionFile: before.teammate.sessionFile }]);
+			assert.equal(result.instruction, "Each removed teammate's conversation stays in its sessionFile. Remaining teammates are not told; message them if they relied on it.");
+			assert.deepEqual(result.teammates, [{ name: "y", teammateId: siblingBefore.teammateId, live: true, active: true }]);
+			assert.deepEqual(savedTeam(main).members, [siblingBefore], "Only the selected saved membership changes.");
+			assert.deepEqual(fs.readFileSync(unrelatedFile), unrelatedBefore, "Do not change another team's manifest.");
+			assert.deepEqual(fs.readFileSync(before.teammate.sessionFile), before.sessionBytes, "The removed conversation must be byte-identical.");
+			await main.waitFor("the sender's late delivery failure", () => main.notices.some((notice) => notice.includes('Message delivery failed for teammate "x"') && notice.includes("Teammate x is not ready")));
+			assert.equal(await main.statusOf("x"), undefined, "A late delivery error must not resurrect the removed status.");
+			await assert.rejects(main.execute("team_send_message", { targets: ["x"], message: "Gone?" }), /Unknown target "x"/);
+			assert.equal(Number(fs.readFileSync(sibling.processIdFile, "utf8")), siblingProcess);
+			process.kill(siblingProcess, 0);
+			main.release();
+			await main.waitFor("the same sibling to finish its work", async () => !(await main.listed("y")).active);
+			await main.execute("team_send_message", { targets: ["y"], message: "Still there?" });
+			await main.waitFor("the same sibling to answer again", () => main.requestsFor("y").length === 3);
+		});
+	}, 35_000);
+
+	test("removes confirmed-stopped members by session ID or name without changing saved conversations or siblings", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false, [{ name: "x" }, { name: "y" }, { name: "z" }]);
+			const settled = await finishFirstTurns(main, ["x", "y", "z"]);
+			await holdBusyRun(main);
+			const stop = main.stopForQuit();
+			main.release();
+			await stop;
+			const dormant = savedTeam(main);
+			const interrupted = { mainSessionId: "update-main", teammates: ["x", "y", "z"], working: ["x"] };
+			assert.deepEqual(dormant.interrupted, interrupted);
+			const first = settled.get("x")!.teammate;
+			const last = settled.get("z")!.teammate;
+			const firstHistory = fs.readFileSync(first.sessionFile);
+			const lastHistory = fs.readFileSync(last.sessionFile);
+			const result = await main.execute("team_remove_teammates", { team: dormant.id, teammates: [first.teammateId, "z", "x"] });
+			assert.deepEqual(result.details, {
+				teamName, teamId: dormant.id,
+				removed: [
+					{ name: "x", teammateId: first.teammateId, sessionFile: first.sessionFile },
+					{ name: "z", teammateId: last.teammateId, sessionFile: last.sessionFile },
+				],
+				teammates: [{ name: "y", teammateId: settled.get("y")!.teammate.teammateId, live: false, active: false }],
+				instruction: "Each removed teammate's conversation stays in its sessionFile. Remaining teammates are not told; message them if they relied on it.",
+			});
+			const saved = savedTeam(main);
+			assert.deepEqual(saved.members, dormant.members.filter(({ name }) => name === "y"));
+			assert.deepEqual(saved.interrupted, { ...interrupted, teammates: ["y"], working: [] });
+			assert.deepEqual(fs.readFileSync(first.sessionFile), firstHistory);
+			assert.deepEqual(fs.readFileSync(last.sessionFile), lastHistory);
+			const resumed = await main.execute("team_resume", { team: dormant.id, startIdle: true });
+			assert.deepEqual((resumed.details.teammates as TeammateRecord[]).map(({ name }) => name), ["y"]);
+		});
+	});
+
+	test("retains membership if an idle manager's Pi has not exited by the stop deadline", async () => {
+		await withMain(async (main, directory) => {
+			const selected = writeProcessIdRecorder(directory);
+			const shutdown = holdPiShutdown(directory, 20_000);
+			await main.spawn(false, [{ name: "x", canManageOwnTeams: true, extensionPaths: [selected.extensionPath, shutdown.extensionPath] }]);
+			const { teammate, sessionBytes } = (await finishFirstTurns(main)).get("x")!;
+			const childProcessId = Number(fs.readFileSync(selected.processIdFile, "utf8"));
+			try {
+				await assert.rejects(main.execute("team_remove_teammates", { teammates: ["x"] }), {
+					message: 'Could not confirm that teammate "x" stopped. Nothing was removed.',
+				});
+				assert.equal(fs.existsSync(shutdown.started), true);
+				process.kill(childProcessId, 0);
+				assert.equal((await main.listed()).teammateId, teammate.teammateId);
+				assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x"]);
+				assert.deepEqual(fs.readFileSync(teammate.sessionFile), sessionBytes);
+			} finally {
+				shutdown.release();
+			}
+		});
+	}, 30_000);
+
+	for (const pending of ["working", "queued"] as const) {
+		test(`refuses a ${pending === "working" ? "working teammate" : "teammate with a queued message"} before stopping any member of a batch`, async () => {
+			await withMain(async (main) => {
+				await main.spawn(false, [{ name: "x" }, { name: "y" }]);
+				await finishFirstTurns(main, ["x", "y"]);
+				main.holdResponses();
+				const send = main.execute("team_send_message", { targets: ["x"], message: "Keep working." });
+				if (pending === "working") await main.waitFor("a real busy run", () => main.requestsFor("x").length === 2);
+				await assert.rejects(main.execute("team_remove_teammates", { teammates: ["y", "x"] }), {
+					message: 'Teammate "x" is working or has queued messages. Wait until it is idle, then remove it. Nothing was removed.',
+				});
+				await send;
+				assert.deepEqual((await main.roster()).map(({ name, live }) => [name, live]), [["x", true], ["y", true]]);
+				assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x", "y"]);
+			});
+		});
+	}
+
+	test("refuses an idle manager that still owns a running subteam", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false, [{ name: "x", canManageOwnTeams: true }]);
+			const { teammate } = (await finishFirstTurns(main)).get("x")!;
+			storeManagedTeam(main, teammate.teammateId, false, "live");
+			await assert.rejects(main.execute("team_remove_teammates", { teammates: ["x"] }), {
+				message: `Teammate "x" manages running teams: "sub" (team ID: ${teammate.teammateId}-sub). Ask it to shut them down, then remove it. Nothing was removed.`,
+			});
+			assert.equal((await main.listed()).live, true);
+		});
+	});
+
+	test("refuses running and dormant sessions with pending reminders", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false);
+			const { teammate } = (await finishFirstTurns(main)).get("x")!;
+			const now = new Date();
+			SessionManager.open(teammate.sessionFile).appendCustomEntry(reminderType, { sessionId: teammate.teammateId, id: "reminder-1", slug: "calm-otter", message: "Check the build.", armedAt: now.toISOString(), wakeAt: new Date(now.getTime() + 3_600_000).toISOString(), state: "pending" } satisfies ReminderRecord);
+			const history = fs.readFileSync(teammate.sessionFile);
+			const reminderError = { message: 'Teammate "x" has 1 pending reminder. Ask it to cancel them with cancel_reminders, resuming it first if it is stopped, then remove it. Nothing was removed.' };
+			await assert.rejects(main.execute("team_remove_teammates", { teammates: ["x"] }), reminderError);
+			assert.equal((await main.listed()).live, true);
+			await main.execute("team_shutdown", { team: teamName });
+			assert.equal(savedTeam(main).members[0]!.live, false);
+			await assert.rejects(main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] }), reminderError);
+			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x"]);
+			assert.deepEqual(fs.readFileSync(teammate.sessionFile), history);
+		});
+	});
+
+	test("refuses an unresolved import in a dormant team and cannot remove another session's dormant membership", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false);
+			await finishFirstTurns(main);
+			await main.execute("team_shutdown", { team: teamName });
+			const dormant = savedTeam(main);
+			const [teammate] = dormant.members;
+			writeTeamManifest({ ...dormant, members: [{ ...teammate, importPending: true }] });
+			await assert.rejects(main.execute("team_remove_teammates", { team: dormant.id, teammates: ["x"] }), {
+				message: `Session(s) ${teammate.teammateId} at ${teammate.sessionFile}: import pending in team ${dormant.id}, main ${dormant.originMainSessionId}, project ${dormant.projectDirectory}. Previous child startup is unresolved; not removed. Nothing was removed.`,
+			});
+			assert.equal(savedTeam(main).members[0]!.importPending, true);
+			writeTeamManifest({ ...dormant, originMainSessionId: "another-main-session" });
+			await assert.rejects(main.execute("team_remove_teammates", { team: dormant.id, teammates: ["x"] }), /Unknown team:/);
+			assert.deepEqual(savedTeam(main).members, dormant.members);
+			writeTeamManifest(dormant);
+			main.forgetSessionIdentity();
+			await assert.rejects(main.execute("team_remove_teammates", { team: dormant.id, teammates: ["x"] }), {
+				message: "team_remove_teammates requires a persistent main session to change a stopped team",
+			});
+			assert.deepEqual(savedTeam(main), dormant);
+		});
+	});
+
+	test("refuses an unresolved startup without interrupting registration", async () => {
+		await withMain(async (main, directory) => {
+			await main.spawn(false);
+			await finishFirstTurns(main);
+			const extensionPath = path.join(directory, "held-startup.ts");
+			const loading = path.join(directory, "loading");
+			const continueStartup = path.join(directory, "continue-startup");
+			fs.writeFileSync(extensionPath, `import * as fs from "node:fs";
+fs.writeFileSync(${JSON.stringify(loading)}, "");
+const deadline = Date.now() + 5000;
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+while (!fs.existsSync(${JSON.stringify(continueStartup)}) && Date.now() < deadline) Atomics.wait(sleeper, 0, 0, 10);
+export default function () {}`);
+			const start = main.execute("team_add_teammates", { team: teamName, teammates: [{ name: "y", systemPrompt: "Answer.", model: "local/a", thinking: "low", extensionPaths: [extensionPath] }], startIdle: true });
+			void start.catch(() => undefined);
+			try {
+				await main.waitFor("the new Pi to load its extension before registering", () => fs.existsSync(loading));
+				await assert.rejects(main.execute("team_remove_teammates", { teammates: ["y"] }), {
+					message: 'Teammate "y" is still starting. Remove it once it is ready. Nothing was removed.',
+				});
+			} finally {
+				fs.writeFileSync(continueStartup, "");
+				await start;
+			}
+			assert.deepEqual((await main.roster()).map(({ name, live }) => [name, live]), [["x", true], ["y", true]]);
+		});
+	});
+
+	test.skipIf(process.platform !== "linux")("refuses a live Herdr Pi and does not infer exit from the dormant flag", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false, [{ name: "x", showOnHerdrPane: true }]);
+			await finishFirstTurns(main);
+			const current = savedTeam(main);
+			await assert.rejects(main.execute("team_remove_teammates", { teammates: ["x"] }), {
+				message: 'Teammate "x" runs in a Herdr pane, where main cannot confirm that its Pi stops. Remove it after its Pi exits. Nothing was removed.',
+			});
+			assert.equal((await main.listed()).live, true);
+			await main.execute("team_shutdown", { team: teamName });
+			await assert.rejects(main.execute("team_remove_teammates", { team: current.id, teammates: ["x"] }), {
+				message: 'Could not confirm that teammate "x" stopped. Nothing was removed.',
+			});
+			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x"]);
+		}, true);
+	});
+});
 
 test.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("startup error tail: RPC exits promptly while a descendant keeps stderr open", async () => {
 	await withMain(async (main, directory) => {

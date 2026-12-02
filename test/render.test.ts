@@ -628,6 +628,16 @@ describe("context use of the agents a tool involves (issue 16)", () => {
 	});
 });
 
+test("Team Remove names the removed teammate, not the remaining roster", () => {
+	const args = { team: "review", teammates: ["scout"] };
+	const call = renderTeamToolCall("team_remove_teammates", args, identityTheme, { executionStarted: true, isPartial: true });
+	expect(call.render(110).map(stripAnsi)[0]).toContain(`Team Remove review${g.dot}1 teammate`);
+	const result = renderTeamToolResult("team_remove_teammates", { details: { teamName: "review", removed: [{ name: "scout" }], teammates: [{ name: "builder" }] } }, { expanded: false }, identityTheme, { args });
+	const lines = result.render(110).map(stripAnsi);
+	expect(lines[0]).toEndWith(`Team Remove review${g.dot}1 teammate removed`);
+	expect(lines[1]).toEndWith(`${g.tree.last}scout`);
+});
+
 describe("teamShutdownLines", () => {
 	test("summarizes the stop and lists teammate names", () => {
 		const lines = teamShutdownLines(identityTheme, "demo-team", [{ name: "implementer" }, { name: "reviewer" }]);

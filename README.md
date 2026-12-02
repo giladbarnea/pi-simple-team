@@ -223,7 +223,7 @@ Kept minimal:
 
 | Role | For | Tools |
 | --- | --- | --- |
-| **Main agent** | Team lifecycle | `team_spawn`, `team_list`, `team_resume`, `team_add_teammates`, `team_update_teammates`, `team_shutdown` |
+| **Main agent** | Team lifecycle | `team_spawn`, `team_list`, `team_resume`, `team_add_teammates`, `team_update_teammates`, `team_remove_teammates`, `team_shutdown` |
 | | With team | `team_send_message` |
 | | On team | `team_status`, `team_log` |
 | | On everyone | `get_context_window_usage` |
@@ -246,6 +246,8 @@ Resume appends a custom briefing with the team identity, current time, and last 
 Existing teammates can be selected by name or Pi session ID in the same input field. Messages, logs, and context usage share a `targets` list. Select a team for all its teammates, or select individual teammates across your teams. Ambiguous names return IDs you can use instead.
 
 `team_update_teammates` changes a live teammate's model, thinking level, extensions or Pi CLI options in its own conversation. An idle teammate restarts at once, in its pane if it has one; a busy one keeps working and is updated when its run settles, or at once with `interrupt: true`. A managing teammate is never held: while it or any of its own teammates works, the call fails and tells main to ask it to soft-pause them, and the same call succeeds once they are idle. The restarted teammate gets a message with its new settings and the teams its restart stopped, so it can resume them. Main gets a message when a held update applies; `team_shutdown` lists any it drops. `team_resume` takes the same changes in `teammateUpdates` for the teammates it resumes. Instructions and `forkContext` stay as created.
+
+`team_remove_teammates` removes teammates from a team you own, running or stopped. A removed teammate's conversation stays in its Pi session file, but the team can no longer message or resume it. An idle background teammate is stopped first.
 
 `team_list` shows active teams as short rows, newest created first, 20 per page by default (`limit` up to 100, then `cursor`). Pass `includeDormantTeams: true` to include dormant teams, or `team` for one team's full records. Pages follow creation order, so a team that changes state or activity between pages is neither repeated nor skipped.
 
@@ -285,7 +287,7 @@ Message tools return `published: true` when the extension accepts a message for 
 - [x] Resume all or selected teammates from a dormant team.
 - [x] Add teammates after a team has spawned.
 - [x] Let opted-in teammates create and manage teams of their own.
-- [ ] Remove teammates from a team.
+- [x] Remove teammates from a team.
 - [ ] Main triggers `/compact` on select teammate.
 - [ ] Teammates auto-reminded to hand off on low context.
 
