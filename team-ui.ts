@@ -27,6 +27,7 @@ export interface TeamSnapshot {
 	statuses: Record<string, TeamStatusView>;
 	teammates: Record<string, TeammateView>;
 	log: TeamLogEntry[];
+	working?: { count: number; pulse: string };
 }
 
 export type TeamSnapshotSource = () => readonly TeamSnapshot[];
@@ -361,13 +362,15 @@ class TeamOverviewOverlay implements Component {
 	}
 
 	private headerRegion(team: TeamSnapshot, hint: string, contentWidth: number, headerHeight: number, breadcrumb?: string): string[] {
+		const muted = (text: string): string => this.theme.fg("muted", text);
 		const metadata = [
-			`Created ${relativeTimeText(team.created)}`,
-			`${team.roster.length} teammate${team.roster.length === 1 ? "" : "s"}`,
-			hint,
-		].join(" · ");
+			muted(`Created ${relativeTimeText(team.created)}`),
+			muted(`${team.roster.length} teammate${team.roster.length === 1 ? "" : "s"}`),
+		];
+		if (team.working) metadata.push(`${this.theme.fg("accent", team.working.pulse)} ${muted(`${team.working.count} working`)}`);
+		metadata.push(muted(hint));
 		const title = breadcrumb ? `Team: ${team.name} ${glyphs().chevron} ${breadcrumb}` : `Team: ${team.name}`;
-		return this.region(this.theme.fg("accent", this.theme.bold(title)), [this.theme.fg("muted", metadata)], contentWidth, headerHeight);
+		return this.region(this.theme.fg("accent", this.theme.bold(title)), [metadata.join(muted(" · "))], contentWidth, headerHeight);
 	}
 
 	private messageWidget(team: TeamSnapshot, bodyWidth: number, contentHeight: number): WidgetView {

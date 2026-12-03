@@ -537,6 +537,84 @@ test("editor rows: pulse for direct teammates in team/roster order, collapse, th
 	}
 });
 
+test("the /team header shares actual activity and the editor pulse without a second pulse timer", async () => {
+	const fake = installFakeCommands();
+	const pane = editorPane();
+	const host = new ExtensionHost(pane.context);
+	const gate = startHeldDeliveryGate();
+	const command = host.commands.get("team");
+	const teammate = (name: string) => ({ name, systemPrompt: "Work.", model: "fake/fake-model" });
+	const theme = { bold: (text: string) => text, fg: (token: string, text: string) => token === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	let overlay: Component | undefined;
+	const timers = spyOn(globalThis, "setInterval");
+	const cleared = spyOn(globalThis, "clearInterval");
+	const pulse = /\x1b\[36m([●•]{3})\x1b\[39m/;
+	try {
+		await host.execute("team_spawn", { teamName: "header-count", commonPrompt: "Work.", startIdle: true, teammates: [teammate("running"), teammate("queued"), teammate("idle")] });
+		await host.execute("team_status", { team: "header-count", word: "working", phrase: "Main's declaration is not teammate activity" });
+		assert.ok(command, "The extension must expose /team.");
+		const beforeOpening = timers.mock.calls.length;
+		await command.handler("", { mode: "tui", ui: { custom: (factory: (tui: TUI, palette: typeof theme, keybindings: unknown, done: () => void) => Component) => {
+			overlay = factory({ terminal: { rows: 40 }, requestRender: () => undefined } as unknown as TUI, theme, {}, () => undefined);
+		} } } as unknown as ExtensionCommandContext);
+		const header = (): string => {
+			const line = overlay?.render(120).find((line) => line.includes("Created"));
+			assert.ok(line, "The team metadata belongs in the open dashboard's header.");
+			return line;
+		};
+		const checkActivity = (count: number, state: string): void => {
+			assert.match(pane.lines(10).join(""), new RegExp(`^${count} working$`), `Editor count: ${state}`);
+			const editorFrame = pane.lines(100, true).join("").match(pulse)?.[1];
+			assert.ok(editorFrame, `Expected an accented editor pulse: ${state}`);
+			const text = header();
+			assert.match(stripVTControlCharacters(text), new RegExp(` · ${editorFrame} ${count} working · `), `Header count and phase: ${state}`);
+			assert.equal(text.match(pulse)?.[1], editorFrame, `Header pulse uses the same accent and frame: ${state}`);
+		};
+		const checkIdle = (): void => {
+			assert.deepEqual(pane.lines(), []);
+			assert.match(stripVTControlCharacters(header()), /3 teammates · ↑↓ widget/, "Zero working teammates leave no label or separator.");
+		};
+		checkIdle();
+		assert.deepEqual(timers.mock.calls.slice(beforeOpening).map((call) => call[1]), [500], "Opening an idle overlay keeps only its existing refresh interval.");
+
+		await host.execute("team_send_message", { targets: ["running"], message: "Start working" });
+		await waitForAsync(async () => (await teamLogRows(host, "header-count")).some((entry) => entry.teammate === "running" && entry.kind === "agent_start"), 2000);
+		checkActivity(1, "one executing teammate and two idle teammates");
+		await host.execute("team_send_message", { targets: ["queued"], message: "hold-until-released" });
+		await waitFor(() => lines(fake.eventsPath).some((event) => event.type === "delivery" && (((event.body as JsonRecord).args as JsonRecord).message === "hold-until-released")));
+		assert.ok(!(await teamLogRows(host, "header-count")).some((entry) => entry.teammate === "queued" && entry.kind === "agent_start"));
+		checkActivity(2, "one executing and one holding a pending delivery");
+		const firstFrame = header().match(pulse)?.[1];
+		await waitFor(() => header().match(pulse)?.[1] !== firstFrame);
+		checkActivity(2, "same two teammates on the next pulse frame");
+		assert.deepEqual(timers.mock.calls.slice(beforeOpening).map((call) => call[1]), [500, 320], "Both views rely on one 320 ms pulse and the unchanged 500 ms overlay interval.");
+		const pulseTimer = timers.mock.results[beforeOpening + 1]?.value;
+
+		const running = readyRecord(fake.eventsPath, "running");
+		assert.ok(running, "Find the fixture-owned worker process before stopping it.");
+		process.kill(Number(running.pid), "SIGKILL");
+		await waitFor(() => pane.lines(10).join("") === "1 working");
+		checkActivity(1, "a stopped worker no longer counts, but the pending delivery still does");
+		gate.release();
+		await waitForAsync(async () => (await teamLogRows(host, "header-count")).some((entry) => entry.teammate === "queued" && entry.kind === "agent_start"), 2000);
+		await host.execute("team_send_message", { targets: ["queued"], message: "complete-this-run" });
+		await waitFor(() => pane.lines().length === 0);
+		checkIdle();
+		assert.ok(cleared.mock.calls.some(([timer]) => timer === pulseTimer), "The shared pulse timer is cleared when activity reaches zero.");
+		const idleRedraws = pane.redraws;
+		await Bun.sleep(400);
+		assert.equal(pane.redraws, idleRedraws, "After the last settlement the pulse no longer requests frames.");
+	} finally {
+		overlay?.handleInput?.("\u001b");
+		timers.mockRestore();
+		cleared.mockRestore();
+		gate.release();
+		await host.shutdown();
+		gate.stop();
+		fake.restore();
+	}
+});
+
 function processIsRunning(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
