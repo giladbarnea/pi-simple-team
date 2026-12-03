@@ -88,6 +88,8 @@ async function startTeammate(directory: string, discoveredExtensions: string[], 
 			if (event === "session_shutdown") shutdownHandlers.push(() => handler({ reason: "quit" }, context));
 		},
 		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
+		getCommands: () => [],
+		registerToolRenderer: () => undefined,
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 	} as unknown as ExtensionAPI;
 	const close = async (): Promise<void> => {
@@ -121,7 +123,8 @@ function writePackageCopy(directory: string): string {
 	for (const entry of fs.readdirSync(repositoryDirectory)) {
 		if (entry.endsWith(".ts") || entry === "render-support") fs.cpSync(path.join(repositoryDirectory, entry), path.join(copy, entry), { recursive: true });
 	}
-	fs.writeFileSync(path.join(copy, "package.json"), JSON.stringify({ name: "pi-simple-team", type: "module", pi: { extensions: ["./index.ts"] } }));
+	fs.copyFileSync(path.join(repositoryDirectory, "package.json"), path.join(copy, "package.json"));
+	fs.symlinkSync(path.join(repositoryDirectory, "node_modules"), path.join(copy, "node_modules"), "dir");
 	return copy;
 }
 

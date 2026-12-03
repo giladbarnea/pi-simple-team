@@ -88,6 +88,8 @@ class TeamCommandHost {
 				if (event === "session_start") handler({ reason: "startup" }, this.context);
 			},
 			registerCommand: (name: string, command: RegisteredCommand) => this.commands.set(name, command),
+			getCommands: () => [],
+			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			sendMessage: () => undefined,

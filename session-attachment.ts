@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { getAgentDir, SessionManager, type FileEntry } from "@earendil-works/pi-coding-agent";
-import { latestReminderRecords } from "./reminder-records.ts";
+import { latestReminderRecords } from "@giladbarnea/pi-wake/records";
 import { canonicalProjectDirectory, foreignSessionIdRefusal, registeredSessionLocation, uncertainSessionIdRefusal } from "./team-registry.ts";
 
 export interface SessionAttachment {
@@ -109,7 +109,6 @@ export function resolveSessionAttachment(selector: string, projectDirectory: str
 		if (header?.type !== "session" || typeof header.id !== "string" || typeof header.cwd !== "string") throw new Error(`Session at ${file} has no valid Pi session header.`);
 		if (canonicalProjectDirectory(header.cwd) !== projectDirectory) throw new Error(`Session ${header.id} at ${file} belongs to project ${header.cwd}, not ${projectDirectory}. Cross-project attachment is not supported (#39).`);
 		const session = SessionManager.inMemory(projectDirectory, undefined, entries);
-		// #19: use the extracted reminder package's records/API when reminders move out.
 		const pending = [...latestReminderRecords(session.getEntries(), header.id).values()].filter((record) => record.state === "pending");
 		if (pending.length > 0) throw new Error(`Session ${header.id} at ${file} has ${pending.length} pending reminder(s): ${pending.map((record) => `${record.id} (${record.slug})`).join(", ")}. Resolve them in the original session before attaching.`);
 		const breadcrumb = session.getEntries().find((entry) => entry.type === "custom" && entry.customType === "pi-simple-team-teammate" && (entry.data as { sessionId?: string })?.sessionId === header.id);

@@ -79,7 +79,7 @@ const MINUTE_MILLISECONDS = 60_000;
 const HOUR_MILLISECONDS = 60 * MINUTE_MILLISECONDS;
 const DAY_MILLISECONDS = 24 * HOUR_MILLISECONDS;
 const WEEK_MILLISECONDS = 7 * DAY_MILLISECONDS;
-export const MONTH_MILLISECONDS = 30 * DAY_MILLISECONDS;
+const MONTH_MILLISECONDS = 30 * DAY_MILLISECONDS;
 
 const ELAPSED_TIERS = [
 	{ until: HOUR_MILLISECONDS, step: MINUTE_MILLISECONDS },
@@ -90,20 +90,6 @@ const ELAPSED_TIERS = [
 	{ until: MONTH_MILLISECONDS, step: WEEK_MILLISECONDS },
 	{ until: Infinity, step: MONTH_MILLISECONDS },
 ] as const;
-
-/** @example nextElapsedChange(5 * 3_600_000, false) // { delay: 3_600_000, resolution: 3_600_000 } */
-export function nextElapsedChange(elapsedMilliseconds: number, approaching: boolean): { delay: number; resolution: number } {
-	const index = ELAPSED_TIERS.findIndex(({ until }) => elapsedMilliseconds < until);
-	const { until, step } = ELAPSED_TIERS[index]!;
-	if (approaching) {
-		if (elapsedMilliseconds < 2 * MINUTE_MILLISECONDS) return { delay: elapsedMilliseconds, resolution: step };
-		const lower = index === 0 ? 0 : ELAPSED_TIERS[index - 1]!.until;
-		const boundary = Math.max(lower, Math.floor(elapsedMilliseconds / step) * step);
-		const crossesTier = boundary === lower;
-		return { delay: elapsedMilliseconds - boundary + 1, resolution: crossesTier ? ELAPSED_TIERS[Math.max(0, index - 1)]!.step : step };
-	}
-	return { delay: Math.min(until - elapsedMilliseconds, step - elapsedMilliseconds % step), resolution: step };
-}
 
 /** formatElapsed(12 * 60_000) === "12m"; formatElapsed(33 * 3_600_000) === "1d 9h"; formatElapsed(5 * 86_400_000) === "5d" */
 function formatElapsed(elapsedMilliseconds: number): string {

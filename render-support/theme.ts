@@ -65,10 +65,7 @@ export function toolLabel(theme: any, label: string): string {
 	return theme.fg("text", theme.bold(label));
 }
 
-export function toolMarker(theme: { fg(token: string, text: string): string }, text: string): string {
-	return fgToken(theme, "toolBullet", text, true) ?? fgToken(theme, "accent", text, true) ?? theme.fg("accent", text);
-}
-
-export function stackPrefix(theme: Parameters<typeof toolMarker>[0], cwd?: string): string {
-	return toolMarker(theme, glyphs(cwd).bullet);
+export function stackPrefix(theme: any, cwd?: string): string {
+	const bullet = glyphs(cwd).bullet;
+	return fgToken(theme, "toolBullet", bullet, true) ?? fgToken(theme, "accent", bullet, true) ?? theme.fg("accent", bullet);
 }

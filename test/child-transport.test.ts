@@ -5,6 +5,7 @@ import * as net from "node:net";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, setSystemTime, spyOn, test } from "bun:test";
 import { SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, type Component, type TUI } from "@earendil-works/pi-tui";
@@ -35,27 +36,41 @@ const fakeMainContext = {
 	},
 };
 
+type ExtensionFactory = (pi: ExtensionAPI) => void;
+
 class ExtensionHost {
 	readonly tools = new Map<string, RegisteredTool>();
 	readonly shutdownHandlers: ExtensionEventHandler[] = [];
 	readonly messages: JsonRecord[] = [];
 	readonly commands = new Map<string, { handler: (args: string, context: ExtensionCommandContext) => Promise<void> }>();
+	/** Which loaded extension registered each tool, before any deduplication. */
+	readonly registrations: Array<{ extension: string; tool: string }> = [];
 
-	constructor(private readonly context: unknown = fakeMainContext) {
-		const api = {
+	/** Loads Simple Team, plus any other extensions in the given order as separate extension instances sharing one session. */
+	constructor(private readonly context: unknown = fakeMainContext, extensions: Array<[string, ExtensionFactory]> = [["team", teamExtension]]) {
+		for (const [name, factory] of extensions) factory(this.api(name));
+	}
+
+	private api(extension: string): ExtensionAPI {
+		const context = this.context;
+		return {
 			on: (event: string, handler: ExtensionEventHandler) => {
 				if (event === "session_shutdown") this.shutdownHandlers.push(handler);
 				if (event === "session_start") handler({ reason: "startup" }, context);
 			},
 			registerCommand: (name: string, command: { handler: (args: string, context: ExtensionCommandContext) => Promise<void> }) => this.commands.set(name, command),
+			getCommands: () => [],
+			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
-			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
+			registerTool: (tool: RegisteredTool) => {
+				this.registrations.push({ extension, tool: tool.name });
+				this.tools.set(tool.name, tool);
+			},
 			getActiveTools: () => [...this.tools.keys()],
 			setActiveTools: () => undefined,
 			appendEntry: () => undefined,
 			sendMessage: (message: JsonRecord) => { this.messages.push(message); },
 		} as unknown as ExtensionAPI;
-		teamExtension(api);
 	}
 
 	async execute(toolName: string, params: JsonRecord, context: unknown = this.context, signal = new AbortController().signal): Promise<ToolResult> {
@@ -100,8 +115,8 @@ test("editor rows: next own reminder counts down, advances on cancellation, and 
 	const host = new ExtensionHost(pane.context);
 	try {
 		assert.deepEqual(pane.lines(), [], "No reminder row on startup without pending reminders");
-		const later = await host.execute("schedule_reminder", { delayMinutes: 42, message: "later" });
-		const next = await host.execute("schedule_reminder", { delayMinutes: 3.01, message: "next" });
+		const later = await host.execute("schedule_wake", { delayMinutes: 42, message: "later" });
+		const next = await host.execute("schedule_wake", { delayMinutes: 3.01, message: "next" });
 		assert.match(pane.lines().join("\n"), new RegExp(`${next.details?.slug} in 3m · 2:07pm \\+1`), "Use the same floored countdown and 12-hour local due time as the tool row");
 		assert.match(pane.lines(100, true)[0]!, /\x1b\[36min 3m\x1b\[39m.*\x1b\[36m2:07pm\x1b\[39m/, "Both time labels use the pending-state accent");
 		assert.match(pane.lines(18)[0]!, /3m · 2:07pm \+1$/, "Narrow layout drops the slug before clipping its due time");
@@ -109,12 +124,12 @@ test("editor rows: next own reminder counts down, advances on cancellation, and 
 		await waitFor(() => pane.lines().join("\n").includes("in 2m"));
 		assert.match(pane.lines()[0]!, new RegExp(`${next.details?.slug} in 2m · 2:07pm \\+1`));
 
-		await host.execute("cancel_reminders", { reminders: [next.details?.slug] });
+		await host.execute("cancel_wakes", { reminders: [next.details?.slug] });
 		assert.match(pane.lines()[0]!, new RegExp(`${later.details?.slug} in 41m · 2:46pm$`));
-		await host.execute("cancel_reminders", { all: true });
+		await host.execute("cancel_wakes", { all: true });
 		assert.deepEqual(pane.lines(), [], "Canceling the last reminder removes the row");
 
-		await host.execute("schedule_reminder", { delayMinutes: 0.005, message: "delivery" });
+		await host.execute("schedule_wake", { delayMinutes: 0.005, message: "delivery" });
 		assert.ok(pane.lines().length, "A sub-minute reminder also has a visible row");
 		await waitFor(() => host.messages.some((message) => String(message.content).includes("delivery")));
 		assert.deepEqual(pane.lines(), [], "Delivering the last reminder removes the row");
@@ -518,14 +533,14 @@ test("editor rows: pulse for direct teammates in team/roster order, collapse, th
 			assert.ok(visibleWidth(lines[0]!) <= width, `One bounded row at width ${width}`);
 		}
 
-		const reminder = await host.execute("schedule_reminder", { delayMinutes: 14.5, message: "Later" });
+		const reminder = await host.execute("schedule_wake", { delayMinutes: 14.5, message: "Later" });
 		const reminderRow = new RegExp(`${reminder.details?.slug} in 14m`);
 		assert.match(pane.lines()[0]!, twoTeams);
 		assert.match(pane.lines()[1]!, reminderRow, "The reminder stays closest to the editor");
 		await host.execute("team_send_message", { targets: ["backend", "frontend"], message: "complete-this-run" });
 		await waitFor(() => pane.lines().length === 1);
 		assert.match(pane.lines()[0]!, reminderRow, "The last settlement removes only the working row");
-		await host.execute("cancel_reminders", { all: true });
+		await host.execute("cancel_wakes", { all: true });
 		assert.deepEqual(pane.lines(), []);
 		const idleRedraws = pane.redraws;
 		await Bun.sleep(400);
@@ -612,6 +627,79 @@ test("the /team header shares actual activity and the editor pulse without a sec
 		await host.shutdown();
 		gate.stop();
 		fake.restore();
+	}
+});
+
+/** A second, standalone Pi Wake install: its own copy of the package files, so it loads as a separate module, as Pi loads two installs. */
+async function standalonePiWake(): Promise<{ factory: ExtensionFactory; remove: () => void }> {
+	const bundled = path.dirname(fileURLToPath(import.meta.resolve("@giladbarnea/pi-wake")));
+	const copy = path.join(path.dirname(bundled), `.standalone-pi-wake-${process.pid}-${Date.now()}`);
+	fs.cpSync(bundled, copy, { recursive: true });
+	const module = await import(path.join(copy, "index.ts")) as { default: ExtensionFactory };
+	return { factory: module.default, remove: () => fs.rmSync(copy, { recursive: true, force: true }) };
+}
+
+test.each(["standalone Pi Wake first", "Simple Team first"])("with %s, the editor row and /team header keep working names, the live wake and one shared pulse", async (order) => {
+	const fake = installFakeCommands();
+	const pane = editorPane();
+	const standalone = await standalonePiWake();
+	const extensions: Array<[string, ExtensionFactory]> = [["team", teamExtension], ["standalone", standalone.factory]];
+	if (order === "standalone Pi Wake first") extensions.reverse();
+	const host = new ExtensionHost(pane.context, extensions);
+	const command = host.commands.get("team");
+	const teammate = (name: string) => ({ name, systemPrompt: "Work.", model: "fake/fake-model" });
+	const theme = { bold: (text: string) => text, fg: (token: string, text: string) => token === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	const pulse = /\x1b\[36m([●•]{3})\x1b\[39m/;
+	let overlay: Component | undefined;
+	try {
+		const wakeOwners = host.registrations.filter(({ tool }) => ["schedule_wake", "list_wakes", "cancel_wakes"].includes(tool));
+		assert.deepEqual(wakeOwners, ["schedule_wake", "list_wakes", "cancel_wakes"].map((tool) => ({ extension: extensions[0]![0], tool })), "Only the first loaded Pi Wake copy registers the wake tools");
+		assert.ok(!host.registrations.some(({ tool }) => ["schedule_reminder", "list_reminders", "cancel_reminders"].includes(tool)), "Retired names are not registered");
+
+		const wake = await host.execute("schedule_wake", { delayMinutes: 14.5, message: "Later" });
+		const wakeRow = new RegExp(`${wake.details?.slug} in 14m`);
+		assert.equal(pane.lines().length, 1);
+		assert.match(pane.lines()[0]!, wakeRow, "Team's editor row shows the owning copy's live wake");
+
+		await host.execute("team_spawn", { teamName: "load-order", commonPrompt: "Work.", startIdle: true, teammates: [teammate("reviewer"), teammate("fixer")] });
+		assert.ok(command, "The extension must expose /team.");
+		await command.handler("", { mode: "tui", ui: { custom: (factory: (tui: TUI, palette: typeof theme, keybindings: unknown, done: () => void) => Component) => {
+			overlay = factory({ terminal: { rows: 40 }, requestRender: () => undefined } as unknown as TUI, theme, {}, () => undefined);
+		} } } as unknown as ExtensionCommandContext);
+		const header = (): string => {
+			const line = overlay?.render(120).find((line) => line.includes("Created"));
+			assert.ok(line, "The team metadata belongs in the open dashboard's header.");
+			return line;
+		};
+		assert.match(stripVTControlCharacters(header()), /2 teammates · ↑↓ widget/, "No working label while both teammates are idle");
+
+		await host.execute("team_send_message", { targets: ["reviewer"], message: "Do the work" });
+		await waitFor(() => pane.lines().length === 2);
+		const checkActivity = (state: string): string => {
+			assert.match(pane.lines()[0]!, /reviewer working$/, `Working names above the wake: ${state}`);
+			assert.match(pane.lines()[1]!, wakeRow, `The wake stays closest to the editor: ${state}`);
+			const editorFrame = pane.lines(100, true)[0]!.match(pulse)?.[1];
+			assert.ok(editorFrame, `Expected an accented editor pulse: ${state}`);
+			const text = header();
+			assert.match(stripVTControlCharacters(text), new RegExp(` · ${editorFrame} 1 working · `), `Header count and phase: ${state}`);
+			assert.equal(text.match(pulse)?.[1], editorFrame, `Header pulse uses the editor's accent and frame: ${state}`);
+			return editorFrame;
+		};
+		const firstFrame = checkActivity("first frame");
+		await waitFor(() => pane.lines(100, true)[0]!.match(pulse)?.[1] !== firstFrame);
+		checkActivity("next frame");
+
+		await host.execute("team_send_message", { targets: ["reviewer"], message: "complete-this-run" });
+		await waitFor(() => pane.lines().length === 1);
+		assert.match(pane.lines()[0]!, wakeRow, "The settlement removes only the working row");
+		assert.match(stripVTControlCharacters(header()), /2 teammates · ↑↓ widget/);
+		await host.execute("cancel_wakes", { all: true });
+		assert.deepEqual(pane.lines(), [], "Cancelling the wake through the owning copy clears Team's row");
+	} finally {
+		overlay?.handleInput?.("\u001b");
+		await host.shutdown();
+		fake.restore();
+		standalone.remove();
 	}
 });
 

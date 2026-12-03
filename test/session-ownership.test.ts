@@ -4,7 +4,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { describe, setSystemTime, test } from "bun:test";
+import { describe, test } from "bun:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { TSchema } from "typebox";
 import { Value } from "typebox/value";
@@ -13,7 +13,6 @@ import { registerChildTools } from "../child-tools.ts";
 import { visibleLength } from "../render-support/ansi.ts";
 import teamExtension from "../index.ts";
 import { useEnvironment, useFakePiPackage } from "./pi-launch.ts";
-import { scopedRestore } from "./test-scope.ts";
 import type { TeamLogEntry } from "../teamlog.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -117,9 +116,9 @@ describe("recursive team oversight", () => {
 				[...host.tools.keys()].sort(),
 				[
 					"get_context_window_usage",
-					"schedule_reminder",
-					"list_reminders",
-					"cancel_reminders",
+					"schedule_wake",
+					"list_wakes",
+					"cancel_wakes",
 					"team_add_teammates",
 					"team_list",
 					"team_resume",
@@ -156,7 +155,7 @@ describe("recursive team oversight", () => {
 
 		try {
 			host = new ExtensionHost();
-			assert.equal(host.tools.has("schedule_reminder"), false, "Expected normal teammates to receive only parent-team member tools.");
+			assert.equal(host.tools.has("schedule_wake"), false, "Expected normal teammates to receive only parent-team member tools.");
 		} finally {
 			restoreEnvironment();
 			await host?.shutdown();
@@ -362,6 +361,8 @@ class ExtensionHost {
 				if (event === "session_start") void Promise.resolve(handler({ reason: "startup" }, this.context)).catch(() => undefined);
 			},
 			registerCommand: () => undefined,
+			getCommands: () => [],
+			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			getActiveTools: () => [...this.tools.keys()],
@@ -554,110 +555,12 @@ function installFakePi(): { restore: () => void } {
 	};
 }
 
-/** Runs `body` with the system clock at `isoTime` in time zone `timeZone`, then restores both. */
-async function atLocalTime(timeZone: string, isoTime: string, body: () => Promise<void>): Promise<void> {
-	// Bun keeps the last time zone it was given, so deleting TZ would not bring the local zone back. Restore it by name.
-	const previousTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-	const restoreTimeZone = scopedRestore(() => { process.env.TZ = previousTimeZone; });
-	process.env.TZ = timeZone;
-	setSystemTime(new Date(isoTime));
-	try {
-		await body();
-	} finally {
-		setSystemTime();
-		restoreTimeZone();
-	}
-}
-
-describe("schedule_reminder", () => {
-	test.each([
-		{
-			now: "2026-11-07T08:47:00Z",
-			delayMinutes: 3665 / 60,
-			armed: "It's Nov 7, 2026, 10:47am GMT+2 now. Reminder set in 3665 seconds (1h, 1m and 5s) for Nov 7, 2026, 11:48am GMT+2.",
-		},
-		{
-			now: "2026-07-07T23:30:00Z",
-			delayMinutes: 45,
-			armed: "It's Jul 8, 2026, 2:30am GMT+3 now. Reminder set in 2700 seconds (45m) for Jul 8, 2026, 3:15am GMT+3.",
-		},
-		{
-			now: "2026-11-07T21:59:30Z",
-			delayMinutes: 0.5,
-			armed: "It's Nov 7, 2026, 11:59pm GMT+2 now. Reminder set in 30 seconds (30s) for Nov 8, 2026, 12:00am GMT+2.",
-		},
-	])("arming at $now tells the agent the local time, the delay and the wake time", async ({ now, delayMinutes, armed }) => {
-		await atLocalTime("Asia/Jerusalem", now, async () => {
-			const host = new ExtensionHost();
-			try {
-				const result = await host.executeResult("schedule_reminder", { delayMinutes, message: "Check the team." });
-				const text = result.content.map((part) => part.text).join("\n");
-				const match = /^Armed reminder ([a-z]+-[a-z]+): (.*)$/s.exec(text);
-				assert.ok(match, `Expected "Armed reminder <slug-slug>: ...". Got: ${text}`);
-				assert.equal(match[2], armed, "Expected the arm text to state the current and wake times in local human-readable form.");
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("returns before waking the manager once with its custom message and the time computed at wake", async () => {
-		const message = "Check whether the team needs help.";
-
-		await atLocalTime("Asia/Jerusalem", "2026-11-07T08:47:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const armedResult = await host.executeResult("schedule_reminder", {
-					delayMinutes: 0.002,
-					message,
-				});
-				const result = armedResult.details as { scheduledAt: string; message: string };
-				const slug = /^Armed reminder ([a-z]+-[a-z]+):/.exec(armedResult.content[0]?.text ?? "")?.[1];
-				assert.ok(slug, `Expected the arm text to name the reminder slug. Got: ${armedResult.content[0]?.text}`);
-
-				assert.equal(host.messages.length, 0, "Expected schedule_reminder to return without waiting for its timer.");
-				assert.equal(result.message, message, "Expected the scheduled result to retain the agent-defined message.");
-				assert.ok(Number.isFinite(Date.parse(result.scheduledAt)), `Expected an ISO scheduled time. Got: ${result.scheduledAt}`);
-
-				setSystemTime(new Date("2026-11-07T10:52:00Z"));
-				await new Promise((resolve) => setTimeout(resolve, 200));
-
-				assert.deepEqual(
-					host.messages,
-					[
-						{
-							customType: "pi-simple-team-reminder",
-							content: `Reminder ${slug} wake up: it's Nov 7, 2026, 12:52pm GMT+2 now.\n\n${message}`,
-							display: false,
-							options: { deliverAs: "followUp", triggerTurn: true },
-						},
-					],
-					"Expected one custom follow-up message that names the armed slug, states the time at wake rather than the scheduled time, and carries the custom message.",
-				);
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("accepts only a positive delay within the single-timer range", async () => {
-		const host = new ExtensionHost();
-		const schema = host.tools.get("schedule_reminder")?.parameters;
-		assert.ok(schema, "Expected managers to receive the schedule_reminder schema.");
-
-		assert.equal(Value.Check(schema, { delayMinutes: 30, message: "Check the team." }), true, "Expected a normal future delay to pass validation.");
-		assert.equal(Value.Check(schema, { delayMinutes: 0, message: "Check the team." }), false, "Expected a zero delay to fail validation.");
-		assert.equal(Value.Check(schema, { delayMinutes: 35_792, message: "Check the team." }), false, "Expected a delay beyond the runtime timer range to fail validation.");
-		assert.equal(Value.Check(schema, { delayMinutes: 30, message: "" }), false, "Expected an empty wake-up message to fail validation.");
-
-		await host.shutdown();
-	});
-
+describe("reminder integration", () => {
 	test("offers oversight reminders after team creation instead of in the reminder snippet", async () => {
 		const fakePi = installFakePi();
 		const host = new ExtensionHost();
 		try {
-			const reminder = host.tools.get("schedule_reminder");
+			const reminder = host.tools.get("schedule_wake");
 			assert.ok(reminder, "Managers must receive the reminder tool.");
 			assert.equal(reminder.promptSnippet, undefined, "Reminder guidance must not occupy a separate system-prompt snippet.");
 			assert.match(reminder.description, /one-shot.*before ending your turn.*arm the next after each check/s, "The tool description must explain one-shot and periodic usage.");
@@ -669,258 +572,6 @@ describe("schedule_reminder", () => {
 			await host.shutdown();
 			fakePi.restore();
 		}
-	});
-
-	test("renders a compact reminder instead of raw result JSON", async () => {
-		const host = new ExtensionHost();
-		const args = { delayMinutes: 30, message: "Check whether the team needs help." };
-
-		try {
-			const tool = host.tools.get("schedule_reminder");
-			assert.equal(tool?.renderShell, "self", "Expected schedule_reminder to replace Pi's default tool shell.");
-			assert.equal(typeof tool?.renderCall, "function", "Expected schedule_reminder to render its pending call.");
-			// Armed at 23:45 UTC, so the due time falls after midnight: a row that is not live always carries its date.
-			let lines: string[] = [];
-			await atLocalTime("UTC", "2026-11-07T23:45:00Z", async () => {
-				lines = host.renderResult("schedule_reminder", await host.executeResult("schedule_reminder", args), args);
-			});
-			const output = lines.join("\n");
-
-			assert.equal(lines.length, 2, `Expected one stat line and one message line. Got: ${output}`);
-			assert.match(lines[0]!, /Schedule Reminder/, `Expected the tool label in the stat line. Got: ${lines[0]}`);
-			assert.match(lines[0]!, /for Nov 8, 12:15am/, `Expected the dated due time in the stat line. Got: ${lines[0]}`);
-			assert.match(lines[0]!, /~9 tokens/, `Expected the estimated message size in the stat line. Got: ${lines[0]}`);
-			assert.match(lines[1]!, /▌/, `Expected the reminder message behind the shared quote bar. Got: ${lines[1]}`);
-			assert.match(lines[1]!, new RegExp(args.message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), `Expected the custom reminder message in the body. Got: ${lines[1]}`);
-			assert.doesNotMatch(output, /scheduledAt|"message"|[{}]/, `Expected no raw result JSON. Got: ${output}`);
-		} finally {
-			await host.shutdown();
-		}
-	});
-
-	test("cancels a pending reminder when its session shuts down", async () => {
-		const host = new ExtensionHost();
-
-		await host.execute("schedule_reminder", {
-			delayMinutes: 0.002,
-			message: "This message must not reach a replacement session.",
-		});
-		await host.shutdown();
-		await new Promise((resolve) => setTimeout(resolve, 200));
-
-		assert.equal(host.messages.length, 0, "Expected session shutdown to cancel pending reminders.");
-	});
-});
-
-describe("list_reminders and cancel_reminders", () => {
-	const arm = async (host: ExtensionHost, delayMinutes: number, message: string): Promise<string> => {
-		const armed = await host.executeResult("schedule_reminder", { delayMinutes, message });
-		return /^Armed reminder ([a-z]+-[a-z]+):/.exec(armed.content[0]!.text)![1]!;
-	};
-	const payload = async (host: ExtensionHost, tool: string, params: Record<string, unknown> = {}) => JSON.parse((await host.executeResult(tool, params)).content[0]!.text);
-
-	test("list_reminders shows each pending reminder's ID, slug, and absolute and relative times, and drops delivered ones", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-07T08:47:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const later = await arm(host, 30, "Check the team.");
-				await arm(host, 0.002, "Soon.");
-				await new Promise((resolve) => setTimeout(resolve, 200));
-				assert.deepEqual(await payload(host, "list_reminders"), {
-					now: "Nov 7, 2026, 10:47am GMT+2",
-					reminders: [{ id: "reminder-1", slug: later, armedAt: "Nov 7, 2026, 10:47am GMT+2 (0s ago)", wakeAt: "Nov 7, 2026, 11:17am GMT+2 (in 30m)" }],
-				});
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("cancels only named reminders or all: true, and reports cancelled, delivered and unknown", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-07T08:47:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const first = await arm(host, 30, "First.");
-				const second = await arm(host, 45, "Second.");
-				const delivered = await arm(host, 0.002, "Delivered.");
-				const short = await arm(host, 0.003, "Cancelled before it fires.");
-				await host.executeResult("cancel_reminders", { reminders: [short] });
-				await new Promise((resolve) => setTimeout(resolve, 300));
-				assert.deepEqual(host.messages.map((message) => message.content.split("\n\n").at(-1)), ["Delivered."], "A cancelled reminder never fires.");
-				for (const params of [{}, { all: false }, { reminders: [first], all: true }]) {
-					await assert.rejects(host.executeResult("cancel_reminders", params), /Nothing was cancelled/, `Expected ${JSON.stringify(params)} to cancel nothing.`);
-				}
-				assert.equal((await payload(host, "list_reminders")).reminders.length, 2, "A call without a list or all: true must not cancel everything.");
-				assert.deepEqual((await payload(host, "cancel_reminders", { reminders: [first, "reminder-3", "no-such"] })).results, [
-					{ reminder: first, id: "reminder-1", slug: first, result: "cancelled", message: "First.", wakeAt: "Nov 7, 2026, 11:17am GMT+2" },
-					{ reminder: "reminder-3", id: "reminder-3", slug: delivered, result: "delivered" },
-					{ reminder: "no-such", result: "unknown" },
-				]);
-				assert.deepEqual((await payload(host, "cancel_reminders", { all: true })).results, [
-					{ id: "reminder-2", slug: second, result: "cancelled", message: "Second.", wakeAt: "Nov 7, 2026, 11:32am GMT+2" },
-				]);
-				assert.deepEqual((await payload(host, "list_reminders")).reminders, []);
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-});
-
-describe("reminder renderers", () => {
-	const arm = async (host: ExtensionHost, delayMinutes: number, message: string): Promise<string> => {
-		const armed = await host.executeResult("schedule_reminder", { delayMinutes, message });
-		return /^Armed reminder ([a-z]+-[a-z]+):/.exec(armed.content[0]!.text)![1]!;
-	};
-	/** The approved #58 scenario: at 6:30pm GMT+2 on Nov 27, one reminder wakes at 6:45pm, one at Nov 28 9:00am, and one was already delivered. */
-	const approvedScenario = async (host: ExtensionHost): Promise<{ today: string; tomorrow: string; delivered: string }> => {
-		setSystemTime(new Date("2026-11-27T16:05:00Z"));
-		const today = await arm(host, 40, "Check the checkout retry.");
-		setSystemTime(new Date("2026-11-27T16:10:00Z"));
-		const tomorrow = await arm(host, 890, "Re-run the webhook signature tests after the fixer pushes.");
-		const delivered = await arm(host, 0.002, "Delivered.");
-		await new Promise((resolve) => setTimeout(resolve, 200));
-		setSystemTime(new Date("2026-11-27T16:30:00Z"));
-		return { today, tomorrow, delivered };
-	};
-	const columnOf = (line: string, text: string): number => {
-		const column = line.indexOf(text);
-		assert.notEqual(column, -1, `Expected ${JSON.stringify(text)} in ${JSON.stringify(line)}.`);
-		return column;
-	};
-
-	test("list_reminders renders one aligned row per pending reminder instead of raw JSON", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-27T16:00:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const { today, tomorrow } = await approvedScenario(host);
-				const lines = host.renderResult("list_reminders", await host.executeResult("list_reminders", {}), {}, { plain: true, width: 130 });
-				const output = lines.join("\n");
-
-				assert.equal(lines.length, 3, `Expected a header and two rows. Got:\n${output}`);
-				assert.equal(lines[0], "● List Reminders · 2 pending · now 6:30pm GMT+2");
-				assert.match(lines[1]!, new RegExp(`^  ├─ ${today} +reminder-1  wakes 6:45pm +in 15m +armed 6:05pm, 25m ago$`), "A reminder due today shows its time without a date.");
-				assert.match(lines[2]!, new RegExp(`^  └─ ${tomorrow} +reminder-2  wakes Nov 28, 9:00am +in 14h and 30m +armed 6:10pm, 20m ago$`), "A reminder due another day shows its date.");
-				for (const column of ["reminder-", "wakes ", "in 1"]) {
-					assert.equal(columnOf(lines[1]!, column), columnOf(lines[2]!, column), `Expected the ${JSON.stringify(column)} column aligned:\n${output}`);
-				}
-				assert.equal(lines[1]!.length, lines[2]!.length, `Expected the armed column right-aligned:\n${output}`);
-				assert.doesNotMatch(output, /[{}"]/, `Expected no raw result JSON:\n${output}`);
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("cancel_reminders renders each outcome with its count, and quotes a cancelled reminder's message", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-27T16:00:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const { tomorrow, delivered } = await approvedScenario(host);
-				const args = { reminders: [tomorrow, delivered, "reminder-9"] };
-				const result = await host.executeResult("cancel_reminders", args);
-				const lines = host.renderResult("cancel_reminders", result, args, { plain: true, width: 130 });
-				const output = lines.join("\n");
-
-				assert.equal(lines.length, 5, `Expected a header, three outcome rows and one quoted message. Got:\n${output}`);
-				assert.equal(lines[0], "● Cancel Reminders · 3 requested · 1 cancelled · 1 delivered · 1 unknown");
-				assert.match(lines[1]!, new RegExp(`^  ├─ cancelled  ${tomorrow} +reminder-2  was due Nov 28, 9:00am$`));
-				assert.equal(lines[2], "  │    ▌ Re-run the webhook signature tests after the fixer pushes.");
-				assert.match(lines[3]!, new RegExp(`^  ├─ delivered  ${delivered} +reminder-3  already delivered, nothing to cancel$`));
-				assert.match(lines[4]!, /^  └─ unknown    reminder-9 +no reminder with this ID or slug$/);
-				assert.equal(columnOf(lines[1]!, "reminder-2"), columnOf(lines[3]!, "reminder-3"), `Expected the ID column aligned:\n${output}`);
-				assert.equal(columnOf(lines[1]!, "was due"), columnOf(lines[4]!, "no reminder"), `Expected the note column aligned:\n${output}`);
-
-				const tagged = host.renderResult("cancel_reminders", result, args);
-				assert.match(tagged[0]!, /«success:1 cancelled».*«muted:1 delivered».*«warning:1 unknown»/, "Each outcome count carries its outcome's color.");
-				assert.match(tagged[4]!, /«warning:reminder-9 *»/, "An unknown identifier is marked as a warning.");
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("empty results say so, and all: true counts what it cancelled", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-27T16:00:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const { today, tomorrow } = await approvedScenario(host);
-				const all = { all: true };
-				const cancelled = host.renderResult("cancel_reminders", await host.executeResult("cancel_reminders", all), all, { plain: true, width: 130 });
-				assert.equal(cancelled[0], "● Cancel Reminders · all pending · 2 cancelled");
-				assert.match(cancelled[1]!, new RegExp(`^  ├─ cancelled  ${today} +reminder-1  was due Nov 27, 6:45pm$`));
-				assert.match(cancelled[3]!, new RegExp(`^  └─ cancelled  ${tomorrow} +reminder-2  was due Nov 28, 9:00am$`));
-				assert.equal(cancelled[4], "       ▌ Re-run the webhook signature tests after the fixer pushes.", "The last row's quote hangs under a blank stem.");
-
-				const nothing = host.renderResult("cancel_reminders", await host.executeResult("cancel_reminders", all), all, { plain: true });
-				assert.deepEqual(nothing, ["● Cancel Reminders · all pending", "  └─ nothing to cancel"]);
-				const empty = host.renderResult("list_reminders", await host.executeResult("list_reminders", {}), {}, { plain: true });
-				assert.deepEqual(empty, ["● List Reminders · 0 pending · now 6:30pm GMT+2", "  └─ no pending reminders"]);
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("a failed cancel shows the error beside the call instead of a result", async () => {
-		const host = new ExtensionHost();
-		try {
-			const args = { reminders: ["reminder-1"], all: true };
-			const error = await host.executeResult("cancel_reminders", args).then(() => undefined, (failure: Error) => failure);
-			assert.ok(error, "Expected reminders together with all: true to fail.");
-			const lines = host.renderResult("cancel_reminders", { content: [{ type: "text", text: error.message }] }, args, { plain: true, isError: true });
-			assert.deepEqual(lines, [`● Cancel Reminders · 1 requested · ${error.message}`]);
-		} finally {
-			await host.shutdown();
-		}
-	});
-
-	test("a narrow list drops the armed column before it clips any wake time, collapsed and expanded", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-27T16:00:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const { today, tomorrow } = await approvedScenario(host);
-				const result = await host.executeResult("list_reminders", {});
-				for (const expanded of [false, true]) {
-					for (const width of [72, 85]) {
-						const lines = host.renderResult("list_reminders", result, {}, { plain: true, width, expanded });
-						const output = lines.join("\n");
-						assert.match(lines[1]!, new RegExp(`^  ├─ ${today} +reminder-1  wakes 6:45pm +in 15m$`), `Expected the full wake facts without the armed time at ${width} columns (expanded: ${expanded}):\n${output}`);
-						assert.match(lines[2]!, new RegExp(`^  └─ ${tomorrow} +reminder-2  wakes Nov 28, 9:00am  in 14h and 30m$`), `Expected the full wake facts without the armed time at ${width} columns (expanded: ${expanded}):\n${output}`);
-					}
-				}
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("collapsed rows clip to a narrow width and preview a long message; expanded rows wrap all of it", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-27T16:00:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const message = ["Line one of the plan.", "Line two.", "Line three.", "Line four.", "Line five ends here."].join("\n");
-				const slug = await arm(host, 30, message);
-				await arm(host, 60, "Second.");
-				const list = await host.executeResult("list_reminders", {});
-				const args = { reminders: [slug] };
-				const cancel = await host.executeResult("cancel_reminders", args);
-				const width = 28;
-				for (const expanded of [false, true]) {
-					for (const [tool, result, toolArgs] of [["list_reminders", list, {}], ["cancel_reminders", cancel, args]] as const) {
-						for (const line of host.renderResult(tool, result, toolArgs, { plain: true, width, expanded })) {
-							assert.ok(visibleLength(line) <= width, `Expected ${tool} (expanded: ${expanded}) to fit ${width} columns. Got ${visibleLength(line)}: ${JSON.stringify(line)}`);
-						}
-					}
-				}
-				const collapsed = host.renderResult("cancel_reminders", cancel, args, { plain: true }).join("\n");
-				assert.match(collapsed, /▌ Line three\.\n.*▌ … 2 more lines · ctrl\+o to expand$/, `Expected a three-line preview and an expand hint:\n${collapsed}`);
-				const expanded = host.renderResult("cancel_reminders", cancel, args, { plain: true, width, expanded: true }).join("\n");
-				for (const word of ["Line one of", "Line five ends"]) assert.ok(expanded.includes(word), `Expected the expanded message to keep ${JSON.stringify(word)}:\n${expanded}`);
-			} finally {
-				await host.shutdown();
-			}
-		});
 	});
 });
 
@@ -975,139 +626,6 @@ describe("context window usage renderer", () => {
 				for (const line of host.renderResult("get_context_window_usage", { content: [{ type: "text", text: teamReport }], details: {} }, args, { plain: true, width: 30, expanded })) {
 					assert.ok(visibleLength(line) <= 30, `Expected rows to fit 30 columns (expanded: ${expanded}). Got ${visibleLength(line)}: ${JSON.stringify(line)}`);
 				}
-			}
-		} finally {
-			await host.shutdown();
-		}
-	});
-});
-
-describe("durable reminders", () => {
-	const arm = async (host: ExtensionHost, delayMinutes: number, message: string): Promise<string> => {
-		const armed = await host.executeResult("schedule_reminder", { delayMinutes, message });
-		return /^Armed reminder ([a-z]+-[a-z]+):/.exec(armed.content[0]!.text)![1]!;
-	};
-	const payload = async (host: ExtensionHost, tool: string, params: Record<string, unknown> = {}) => JSON.parse((await host.executeResult(tool, params)).content[0]!.text);
-	/** Stops one Pi process of the session and starts the next on the same session record, as a /reload or restart does. */
-	const restart = async (host: ExtensionHost): Promise<ExtensionHost> => {
-		await host.shutdown();
-		return new ExtensionHost(undefined, [], host.session);
-	};
-	const settle = (milliseconds = 50) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-	test("arming records the reminder in the session with its due time and message", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-07T08:47:00Z", async () => {
-			const host = new ExtensionHost();
-			try {
-				const slug = await arm(host, 30, "Check the team.");
-				assert.deepEqual(host.session.entries, [{
-					type: "custom",
-					customType: "pi-simple-team-reminder",
-					data: { sessionId: "session-1", id: "reminder-1", slug, message: "Check the team.", armedAt: "2026-11-07T08:47:00.000Z", wakeAt: "2026-11-07T09:17:00.000Z", state: "pending" },
-				}]);
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("session_start re-arms pending reminders, and list_reminders and cancel_reminders read them", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-07T08:47:00Z", async () => {
-			let host = new ExtensionHost();
-			try {
-				const kept = await arm(host, 30, "Kept.");
-				const cancelled = await arm(host, 45, "Cancelled.");
-				const soon = await arm(host, 0.002, "Fires after the restart.");
-				await host.executeResult("cancel_reminders", { reminders: [cancelled] });
-				host = await restart(host);
-				assert.deepEqual((await payload(host, "list_reminders")).reminders.map((reminder: JsonRecord) => [reminder.id, reminder.slug, reminder.wakeAt]), [
-					["reminder-3", soon, "Nov 7, 2026, 10:47am GMT+2 (in 0s)"],
-					["reminder-1", kept, "Nov 7, 2026, 11:17am GMT+2 (in 30m)"],
-				]);
-				await settle(300);
-				assert.deepEqual(host.messages.map((message) => message.content), [`Reminder ${soon} wake up: it's Nov 7, 2026, 10:47am GMT+2 now.\n\nFires after the restart.`], "A re-armed reminder that was not yet due fires on time and is not called late.");
-				assert.match((await host.executeResult("schedule_reminder", { delayMinutes: 5, message: "New." })).content[0]!.text, /^Armed reminder/);
-				assert.deepEqual((await payload(host, "cancel_reminders", { all: true })).results.map((result: JsonRecord) => [result.id, result.result]), [["reminder-1", "cancelled"], ["reminder-4", "cancelled"]], "IDs continue after the restored ones.");
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("a reminder that fell due while no process ran fires on start and says how late it is", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-07T08:47:00Z", async () => {
-			let host = new ExtensionHost();
-			try {
-				const slug = await arm(host, 30, "Check the team.");
-				await host.shutdown();
-				setSystemTime(new Date("2026-11-07T10:52:00Z"));
-				host = new ExtensionHost(undefined, [], host.session);
-				await settle();
-				assert.deepEqual(host.messages, [{
-					customType: "pi-simple-team-reminder",
-					content: `Reminder ${slug} wake up: it's Nov 7, 2026, 12:52pm GMT+2 now. It is 1h and 35m late: it was due at Nov 7, 2026, 11:17am GMT+2.\n\nCheck the team.`,
-					display: false,
-					options: { deliverAs: "followUp", triggerTurn: true },
-				}]);
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("firing or cancelling marks the reminder done, so no later start delivers it again", async () => {
-		await atLocalTime("Asia/Jerusalem", "2026-11-07T08:47:00Z", async () => {
-			let host = new ExtensionHost();
-			try {
-				await arm(host, 0.002, "Fired.");
-				const cancelled = await arm(host, 30, "Cancelled.");
-				await arm(host, 45, "Fired late.");
-				await host.executeResult("cancel_reminders", { reminders: [cancelled] });
-				await settle(300);
-				assert.equal(host.messages.length, 1);
-				await host.shutdown();
-				setSystemTime(new Date("2026-11-07T10:52:00Z"));
-				host = new ExtensionHost(undefined, [], host.session);
-				await settle();
-				assert.deepEqual(host.messages.map((message) => message.content!.split("\n\n").at(-1)), ["Fired late."], "Only the reminder that was still pending fires.");
-				for (let start = 0; start < 2; start += 1) {
-					host = await restart(host);
-					await settle();
-					assert.deepEqual(host.messages, [], "A delivered or cancelled reminder is never delivered again.");
-					assert.deepEqual((await payload(host, "list_reminders")).reminders, []);
-				}
-				assert.deepEqual((await payload(host, "cancel_reminders", { reminders: ["reminder-1", "reminder-2", "reminder-3"] })).results.map((result: JsonRecord) => result.result), ["delivered", "cancelled", "delivered"]);
-			} finally {
-				await host.shutdown();
-			}
-		});
-	});
-
-	test("a second session_start on the same extension instance does not deliver a pending reminder twice", async () => {
-		// Pi's RPC switch_session, fork, clone and new_session bind extensions twice, so session_start runs twice on one instance.
-		const host = new ExtensionHost();
-		try {
-			await arm(host, 0.002, "Once.");
-			for (const handler of host.sessionStartHandlers) await handler({ reason: "resume" }, host.context);
-			await settle(300);
-			assert.deepEqual(host.messages.map((message) => message.content!.split("\n\n").at(-1)), ["Once."]);
-		} finally {
-			await host.shutdown();
-		}
-	});
-
-	test("a session forked from another does not re-arm the reminders it copied", async () => {
-		const host = new ExtensionHost();
-		try {
-			await arm(host, 0.002, "Belongs to the original session.");
-			await host.shutdown();
-			const fork = new ExtensionHost(undefined, [], { id: "session-2", entries: [...host.session.entries] });
-			try {
-				await settle(300);
-				assert.deepEqual(fork.messages, []);
-				assert.deepEqual((await payload(fork, "list_reminders")).reminders, []);
-			} finally {
-				await fork.shutdown();
 			}
 		} finally {
 			await host.shutdown();

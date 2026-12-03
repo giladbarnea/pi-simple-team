@@ -14,6 +14,8 @@ const context = {
 const api = {
 	on: (event: string, handler: (event: JsonRecord, context: ExtensionContext) => Promise<void>) => handlers.set(event, [...handlers.get(event) ?? [], handler]),
 	registerCommand: () => undefined, registerMessageRenderer: () => undefined, sendMessage: () => undefined,
+	getCommands: () => [],
+	registerToolRenderer: () => undefined,
 	registerTool: (tool: Tool & { name: string }) => tools.set(tool.name, tool),
 } as unknown as ExtensionAPI;
 loadAsBunStandalonePi(launcher, () => teamExtension(api));

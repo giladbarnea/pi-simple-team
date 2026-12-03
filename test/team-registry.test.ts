@@ -47,6 +47,8 @@ class ExtensionHost {
 				if (event === "session_shutdown") this.sessionShutdownHandlers.push(handler);
 			},
 			registerCommand: () => undefined,
+			getCommands: () => [],
+			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			getActiveTools: () => [...this.tools.keys()],
@@ -164,6 +166,8 @@ const extensionApi = {
 		if (event === "agent_start" || event === "agent_settled") activityHandlers.set(event, handler);
 	},
 	registerCommand: () => undefined,
+	getCommands: () => [],
+	registerToolRenderer: () => undefined,
 	registerMessageRenderer: () => undefined,
 	registerTool: (tool) => registeredTools.set(tool.name, tool),
 	getActiveTools: () => [...registeredTools.keys()],

@@ -121,6 +121,8 @@ async function startPaneTeam(response: "immediate" | "slow") {
 			if (event === "session_shutdown") shutdownHandlers.push(() => handler({ reason: "quit" }, context));
 		},
 		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
+		getCommands: () => [],
+		registerToolRenderer: () => undefined,
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		sendMessage: (message: JsonRecord) => { notices.push(String(message.content)); },
 	} as unknown as ExtensionAPI;
