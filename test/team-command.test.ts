@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { stripVTControlCharacters } from "node:util";
 
 import { describe, setSystemTime, test } from "bun:test";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { initTheme, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS, visibleWidth, type Component, type OverlayOptions, type TUI } from "@earendil-works/pi-tui";
 
 import teamExtension from "../index.ts";
@@ -28,6 +29,18 @@ const identityTheme = {
 	bg: (_token: string, text: string) => text,
 	fg: (_token: string, text: string) => text,
 };
+const boldTheme = {
+	...identityTheme,
+	bold: (text: string): string => `\x1b[1m${text}\x1b[22m`,
+};
+const accentTheme = {
+	...identityTheme,
+	fg: (token: string, text: string): string => token === "borderAccent" ? `\x1b[34m${text}\x1b[39m` : text,
+};
+
+function accentHeading(widget: string): RegExp {
+	return new RegExp(`\\x1b\\[34m╭─ \\x1b\\[39m${widget} ·`);
+}
 
 class TeamCommandHost {
 	readonly commands = new Map<string, RegisteredCommand>();
@@ -37,13 +50,13 @@ class TeamCommandHost {
 	readonly context: ExtensionCommandContext;
 	private overlayDriver?: OverlayDriver;
 
-	constructor(rows = 40, modelRegistry: Pick<ModelRegistry, "getAvailable" | "find"> = { getAvailable: () => [], find: () => undefined }) {
+	constructor(rows = 40, modelRegistry: Pick<ModelRegistry, "getAvailable" | "find"> = { getAvailable: () => [], find: () => undefined }, theme = identityTheme) {
 		const tui = {
 			terminal: { rows },
 			requestRender: () => undefined,
 		} as unknown as TUI;
 		const ui = {
-			theme: identityTheme,
+			theme,
 			notify: (message: string) => this.notifications.push(message),
 			setWidget: () => undefined,
 			custom: async (
@@ -51,7 +64,7 @@ class TeamCommandHost {
 				settings: OverlaySettings,
 			): Promise<unknown> =>
 				new Promise((resolve, reject) => {
-					const component = factory(tui, identityTheme, {}, resolve);
+					const component = factory(tui, theme, {}, resolve);
 					try {
 						assert.ok(this.overlayDriver, "Expected the test to provide an overlay driver.");
 						this.overlayDriver(component, settings);
@@ -138,7 +151,6 @@ function liveSnapshot(log: TeamLogEntry[], statusPhrase = "Standing by"): TeamSn
 	return {
 		name: "live-team-command-test",
 		created: "August 12, 09:59:00",
-		transports: ["rpc"],
 		roster: ["reviewer"],
 		statuses: {
 			main: { word: "waiting", phrase: "Watching the team", updated: "August 12, 10:00:00" },
@@ -180,6 +192,7 @@ describe("/team Code Mode output (issue 6)", () => {
 
 				component.handleInput?.("\r");
 				const output = component.render(100).join("\n");
+				assert.match(output, new RegExp(`${glyphs().chevron} Log ${glyphs().chevron} Code Mode #1`), "Expected the output breadcrumb to match the Log label.");
 				assert.match(output, /Script failed[\s\S]*Error: refund ledger missing for order 1042 \(2 entries read\)/,
 					"Expected Enter to open every saved text part, not return to the team dashboard.");
 				close(component);
@@ -208,7 +221,7 @@ describe("/team Code Mode output (issue 6)", () => {
 				close(component);
 				const returned = component.render(100).join("\n");
 				assert.match(returned, marked(4), "Expected Esc from the output to keep row #4 selected in the zoomed log.");
-				assert.doesNotMatch(returned, /Team Status/);
+				assert.doesNotMatch(returned, /Status · latest/);
 
 				component.handleInput?.("\u001b[A");
 				assert.match(component.render(100).join("\n"), marked(1), "Expected Up to skip the status row.");
@@ -342,7 +355,7 @@ describe("/team", () => {
 				assertLargeCenteredOverlay(settings);
 				const text = component.render(90).join("\n");
 				assert.match(text, /Team: single-team-command-test/);
-				assert.match(text, /Team Status single-team-command-test/);
+				assert.match(text, /╭─ Status · latest 1 of 1/);
 				assert.doesNotMatch(text, /Select a team/);
 				close(component);
 			});
@@ -469,7 +482,7 @@ describe("/team", () => {
 				assert.match(lines[1]!, /Team: live-team-command-test/);
 				assert.match(lines[4]!, /Status/);
 				assert.match(lines[20]!, /Messages/);
-				assert.ok(lines.some((line) => line.includes("Team Log")));
+				assert.ok(lines.some((line) => line.includes("╭─ Log ·")));
 
 				const statusRows = lines.slice(5, 19).join("\n");
 				assert.match(statusRows, /teammate-7[\s\S]*teammate-6[\s\S]*teammate-5[\s\S]*teammate-4[\s\S]*teammate-3/);
@@ -532,7 +545,7 @@ describe("/team", () => {
 				assert.equal(mainPhrase.indexOf("STATUS-BEGIN"), reviewerPhrase.indexOf("Short phrase"));
 				assert.ok(mainPhrase.endsWith("12m ago││"), `Expected the wider timestamp flush right. Got: ${JSON.stringify(mainPhrase.slice(-14))}`);
 				assert.ok(reviewerPhrase.endsWith(" 1m ago││"), `Expected the narrower timestamp left-padded to align right. Got: ${JSON.stringify(reviewerPhrase.slice(-14))}`);
-				assert.match(mainPhrase, /STATUS-BEGIN-x+\u001b\[0m…\u001b\[0m 12m ago/, "A long phrase ends with an ellipsis before its timestamp, as in Team Status.");
+				assert.match(stripVTControlCharacters(mainPhrase), /STATUS-BEGIN-x+… 12m ago/, "A long phrase ends with an ellipsis before its timestamp, as in Team Status.");
 				close(component);
 			});
 		} finally {
@@ -566,6 +579,177 @@ describe("/team", () => {
 				}
 				assert.match(messageLine, /MESSAGE-END/);
 				assert.match(logLine, /LOG-END/);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("renders only retained message fragments as Markdown (issue 76)", async () => {
+		const host = new TeamCommandHost(40, undefined, boldTheme);
+		const omission = "hidden".repeat(100);
+		const message = [
+			`Foo **bar       ${omission}${" baz".padEnd(16, "!")}`,
+			`Foo **bar baz** ${omission}${" qux".padEnd(16, "!")}`,
+			`Foo **bar baz   ${omission}${" qux**".padEnd(16, "!")}`,
+		].join("\n");
+		const snapshot = liveSnapshot([logEntry({
+			sequence: 1, kind: "send", details: { from: "reviewer", to: "main", message },
+		})]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const lines = component.render(40);
+				const [unclosed, complete, across] = lines.filter((line) => line.includes("Foo"));
+				assert.match(stripVTControlCharacters(unclosed ?? ""), /Foo \*\*bar +… baz!/);
+				assert.match(complete ?? "", /\x1b\[1mbar baz\x1b\[(?:0|22)m/, "A complete span before the cut must render bold.");
+				assert.match(stripVTControlCharacters(complete ?? ""), /Foo bar baz … qux!/);
+				assert.match(stripVTControlCharacters(across ?? ""), /Foo \*\*bar baz +… qux\*\*!/);
+				assert.doesNotMatch(`${unclosed}${across}`, /\x1b\[1m/, "An unmatched span must not style either fragment.");
+				for (const line of lines) assert.equal(visibleWidth(line), 40);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("highlights the issue 76 screenshot text in a clipped preview", async () => {
+		const host = new TeamCommandHost(40, undefined, boldTheme);
+		const message = `My answer for Gilad: **The prompt is good, not just OK.** What helps ${"is useful context, ".repeat(24)} when the curator has noticed the relevance in the first place.`;
+		const snapshot = liveSnapshot([logEntry({ sequence: 1, kind: "main_message", teammate: "current", details: { message } })]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const line = component.render(150).find((line) => line.includes("The prompt")) ?? "";
+				assert.match(line, /\x1b\[1mThe prompt is good, not just OK\.\x1b\[(?:0|22)m/, "The retained words must be bold, not surrounded by visible asterisks.");
+				assert.match(stripVTControlCharacters(line), /What helps.*….*noticed the relevance in the first place\./);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("clips the Status phrase before its timestamp and renders retained Log details (issue 76)", async () => {
+		const host = new TeamCommandHost(40, undefined, boldTheme);
+		const omitted = "x".repeat(180);
+		const wide = "測定".repeat(20);
+		const snapshot = liveSnapshot([
+			logEntry({ sequence: 1, kind: "status", details: { word: "working", phrase: `LOG-BEGIN ${omitted} ${wide} **tail bold**` } }),
+		], `STATUS-BEGIN **validated** ${omitted} **not visible**`);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				for (const width of [108, 128]) {
+					const lines = component.render(width);
+					const status = lines.find((line) => line.includes("STATUS-BEGIN")) ?? "";
+					const log = lines.find((line) => line.includes("tail bold")) ?? "";
+					assert.match(status, /\x1b\[1mvalidated\x1b\[22m/);
+					assert.match(stripVTControlCharacters(status), /… +\S+ ago││$/);
+					assert.doesNotMatch(status, /not visible/);
+					assert.match(log, /….*測定.*\x1b\[1mtail bold\x1b\[22m/);
+					for (const line of lines) assert.equal(visibleWidth(line), width);
+				}
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("preserves literal Log tool details and runtime summaries (issue 76)", async () => {
+		const host = new TeamCommandHost(40, undefined, boldTheme);
+		const command = 'rg -n "foo\\|bar" src/__tests__/x.ts';
+		const path = "pkg/__init__.py";
+		const failure = "Error evaluating a*b*c";
+		const snapshot = liveSnapshot([
+			logEntry({ sequence: 1, kind: "tool_start", details: { toolName: "bash", args: { command } } }),
+			logEntry({ sequence: 2, kind: "tool_end", details: { toolName: "read", result: { content: [{ type: "text", text: path }] } } }),
+			logEntry({ sequence: 3, kind: "tool_end", details: { toolName: "python", isError: true, result: { content: [{ type: "text", text: failure }] } } }),
+			logEntry({ sequence: 4, kind: "stderr", summary: "unexpected **literal** marker" }),
+		]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				openZoomedLog(component);
+				const text = stripVTControlCharacters(component.render(110).join("\n"));
+				for (const literal of [command, path, failure, "unexpected **literal** marker"]) {
+					assert.ok(text.includes(literal), `Expected the log to preserve ${JSON.stringify(literal)} verbatim. Got:\n${text}`);
+				}
+				close(component);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("restores the Log phrase's muted foreground after inline code and links (issue 76)", async () => {
+		initTheme("dark");
+		const muted = "\x1b[38;5;245m";
+		const host = new TeamCommandHost(40, undefined, {
+			...boldTheme,
+			fg: (token, text) => token === "muted" ? `${muted}${text}\x1b[39m` : text,
+		});
+		const phrase = "Fixing `team-ui.ts` then review [docs](https://example.com) and report";
+		const snapshot = liveSnapshot([logEntry({ sequence: 1, kind: "status", details: { word: "working", phrase } })]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const row = component.render(150).find((line) => line.includes("Fixing")) ?? "";
+				assert.ok(row.includes(`${muted} then review `), `Expected muted text after inline code: ${JSON.stringify(row)}`);
+				assert.ok(row.includes(`${muted} and report`), `Expected muted text after the link: ${JSON.stringify(row)}`);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test.each([["````bash", "```", "````"], ["~~~python", "```", "~~~~"]])("keeps code fenced by %s literal until its matching close (issue 76)", async (opening, notClosing, closing) => {
+		const host = new TeamCommandHost(40, undefined, boldTheme);
+		const command = `rg -n 'foo\\|bar' pkg/__init__.py`;
+		const message = [opening, command, notClosing, "print(a*b*c) **literal**", closing, "**After the fence**"].join("\n");
+		const snapshot = liveSnapshot([logEntry({ sequence: 1, kind: "send", details: { from: "reviewer", to: "main", message } })]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const screen = component.render(100).join("\n");
+				for (const literal of [opening, command, notClosing, "print(a*b*c) **literal**", closing]) {
+					assert.ok(screen.includes(literal), `Expected ${JSON.stringify(literal)} to remain literal. Got:\n${screen}`);
+				}
+				assert.match(screen, /\x1b\[1mAfter the fence\x1b\[22m/, "Markdown should resume after the matching closing fence.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("does not style omitted history or reparse retained fragments on a steady redraw (issue 76)", async () => {
+		const styled: string[] = [];
+		const host = new TeamCommandHost(24, undefined, {
+			...identityTheme,
+			bold: (text) => {
+				if (text.startsWith("probe-")) styled.push(text);
+				return boldTheme.bold(text);
+			},
+		});
+		const messages = Array.from({ length: 500 }, (_, index) => logEntry({ sequence: index, kind: "send",
+			details: { from: "reviewer", to: "main", message: "**probe-old**" } }));
+		const log = Array.from({ length: 500 }, (_, index) => logEntry({ sequence: index + 500, kind: "status",
+			details: { word: "working", phrase: "**probe-old-log**" } }));
+		const message = [
+			`**probe-visible** ${"x".repeat(90)} **probe-cut** ${"y".repeat(90)} tail`,
+			...Array.from({ length: 50 }, () => "**probe-omitted-row**"),
+		].join("\n");
+		const snapshot = liveSnapshot([...messages, ...log,
+			logEntry({ sequence: 1000, kind: "send", details: { from: "reviewer", to: "main", message } }),
+			...Array.from({ length: 12 }, (_, index) => logEntry({ sequence: index + 1001, kind: "error", summary: `latest ${index}` })),
+		]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const first = component.render(90);
+				assert.match(first.join("\n"), /… 50 message lines omitted …/);
+				assert.deepEqual(styled, ["probe-visible"]);
+				for (let redraw = 0; redraw < 8; redraw++) assert.deepEqual(component.render(90), first);
+				assert.deepEqual(styled, ["probe-visible"], "An unchanged view should not need any more Markdown styling.");
 				close(component);
 			});
 		} finally {
@@ -644,15 +828,16 @@ describe("/team", () => {
 		}
 	});
 
-	test("marks the messages widget focused by default and offers widget navigation", async () => {
-		const host = new TeamCommandHost();
+	test("names dashboard panels without a title chevron and keeps the accent border (issue 71)", async () => {
+		const host = new TeamCommandHost(40, undefined, accentTheme);
 		try {
 			await host.openSnapshots(() => [liveSnapshot([])], (component) => {
-				const chevron = glyphs().chevron;
 				const text = component.render(90).join("\n");
-				assert.match(text, new RegExp(`${chevron} Messages`), "Expected the messages widget to carry the focus marker by default.");
-				assert.doesNotMatch(text, new RegExp(`${chevron} Team Log`), "Expected the team log widget to start unfocused.");
-				assert.match(text, /↑↓ widget · Enter zoom · Esc close/, "Expected the header to hint widget navigation.");
+				assert.match(text, accentHeading("Messages"), "The focused title has no chevron; its border remains accented.");
+				assert.match(text, /╭─ Status · latest 2 of 2/);
+				assert.match(text, /╭─ Log · latest 1 rows · 0 events/);
+				assert.match(text, /Created .* · 1 teammate · ↑↓ widget · Enter zoom · Esc close/);
+				assert.doesNotMatch(text, /RPC|Herdr/);
 				close(component);
 			});
 		} finally {
@@ -661,12 +846,11 @@ describe("/team", () => {
 	});
 
 	test("moves widget focus with Up and Down, clamped at both ends", async () => {
-		const host = new TeamCommandHost();
+		const host = new TeamCommandHost(40, undefined, accentTheme);
 		try {
 			await host.openSnapshots(() => [liveSnapshot([])], (component) => {
-				const chevron = glyphs().chevron;
-				const focusedLog = new RegExp(`${chevron} Team Log`);
-				const focusedMessages = new RegExp(`${chevron} Messages`);
+				const focusedLog = accentHeading("Log");
+				const focusedMessages = accentHeading("Messages");
 
 				component.render(90);
 				component.handleInput?.("\u001b[B");
@@ -691,20 +875,20 @@ describe("/team", () => {
 		}
 	});
 
-	test.each(["Messages", "Team Log"])("Enter toggles zoom for %s and preserves focus", async (widget) => {
-		const host = new TeamCommandHost();
+	test.each(["Messages", "Log"])("Enter toggles zoom for %s and preserves focus", async (widget) => {
+		const host = new TeamCommandHost(40, undefined, accentTheme);
 		try {
 			await host.openSnapshots(() => [liveSnapshot([])], (component) => {
 				component.render(90);
-				if (widget === "Team Log") component.handleInput?.("\u001b[B");
+				if (widget === "Log") component.handleInput?.("\u001b[B");
 				component.handleInput?.("\r");
-				assert.doesNotMatch(component.render(90).join("\n"), /Team Status/, "Expected Enter to zoom the widget.");
+				assert.doesNotMatch(component.render(90).join("\n"), /Status · latest/, "Expected Enter to zoom the widget.");
 				component.handleInput?.("\r");
 				const text = component.render(90).join("\n");
-				assert.match(text, /Team Status/, "Expected Enter to return to the dashboard.");
-				assert.match(text, new RegExp(`${glyphs().chevron} ${widget}`), "Expected the same widget to keep focus.");
+				assert.match(text, /Status · latest/, "Expected Enter to return to the dashboard.");
+				assert.match(text, accentHeading(widget), "Expected the same widget to keep focus.");
 				component.handleInput?.("\r");
-				assert.doesNotMatch(component.render(90).join("\n"), /Team Status/, "Expected Enter to zoom again.");
+				assert.doesNotMatch(component.render(90).join("\n"), /Status · latest/, "Expected Enter to zoom again.");
 				component.handleInput?.("\u001b");
 				close(component);
 			});
@@ -737,15 +921,15 @@ describe("/team", () => {
 				assert.equal(zoomedLines.length, 21, "Expected the zoomed view to keep the overlay height.");
 				assert.match(zoomedText, /Team: live-team-command-test/, "Expected the header to stay in the zoomed view.");
 				assert.match(zoomedText, /Messages/, "Expected the zoomed messages widget.");
-				assert.doesNotMatch(zoomedText, /Team Status/, "Expected the status region to leave the zoomed view.");
-				assert.doesNotMatch(zoomedText, /Team Log/, "Expected the log region to leave the zoomed view.");
+				assert.doesNotMatch(zoomedText, /Status · latest/, "Expected the status region to leave the zoomed view.");
+				assert.doesNotMatch(zoomedText, /╭─ Log ·/, "Expected the log region to leave the zoomed view.");
 				assert.match(zoomedText, /message 3[\s\S]*message 6/, "Expected the zoomed view to fit more messages chronologically.");
 				assert.match(zoomedText, /Esc back/, "Expected the zoomed header to hint the way back.");
 
 				component.handleInput?.("\u001b");
 				const backText = component.render(90).join("\n");
-				assert.match(backText, /Team Status/, "Expected Esc to restore the full dashboard.");
-				assert.match(backText, /Team Log/);
+				assert.match(backText, /Status · latest/, "Expected Esc to restore the full dashboard.");
+				assert.match(backText, /╭─ Log ·/);
 				close(component);
 			});
 		} finally {
@@ -768,8 +952,8 @@ describe("/team", () => {
 				component.handleInput?.("\u001b[B");
 				component.handleInput?.("\r");
 				const zoomedText = component.render(90).join("\n");
-				assert.match(zoomedText, /Team Log/, "Expected the zoomed team log widget.");
-				assert.doesNotMatch(zoomedText, /Team Status/, "Expected the status region to leave the zoomed view.");
+				assert.match(zoomedText, /╭─ Log ·/, "Expected the zoomed log panel.");
+				assert.doesNotMatch(zoomedText, /Status · latest/, "Expected the status region to leave the zoomed view.");
 				assert.doesNotMatch(zoomedText, /Messages/, "Expected the messages region to leave the zoomed view.");
 				assert.match(zoomedText, /zoomlog-10[\s\S]*zoomlog-30/, "Expected the zoomed log to reach past the dashboard cap, chronologically.");
 				component.handleInput?.("\u001b");
@@ -805,17 +989,17 @@ describe("/team", () => {
 	test("honors rebound selection keys for widget focus", async () => {
 		const previousKeybindings = getKeybindings();
 		setKeybindings(new KeybindingsManager(TUI_KEYBINDINGS, { "tui.select.down": "j", "tui.select.confirm": "z" }));
-		const host = new TeamCommandHost();
+		const host = new TeamCommandHost(40, undefined, accentTheme);
 		try {
 			await host.openSnapshots(() => [liveSnapshot([])], (component) => {
 				component.render(90);
 				component.handleInput?.("j");
 				const text = component.render(90).join("\n");
-				assert.match(text, new RegExp(`${glyphs().chevron} Team Log`), "Expected the rebound down key to move widget focus.");
+				assert.match(text, accentHeading("Log"), "Expected the rebound down key to move widget focus.");
 				component.handleInput?.("z");
-				assert.doesNotMatch(component.render(90).join("\n"), /Team Status/, "Expected the rebound confirm key to zoom.");
+				assert.doesNotMatch(component.render(90).join("\n"), /Status · latest/, "Expected the rebound confirm key to zoom.");
 				component.handleInput?.("z");
-				assert.match(component.render(90).join("\n"), /Team Status/, "Expected the rebound confirm key to return to the dashboard.");
+				assert.match(component.render(90).join("\n"), /Status · latest/, "Expected the rebound confirm key to return to the dashboard.");
 				close(component);
 			});
 		} finally {
@@ -825,7 +1009,7 @@ describe("/team", () => {
 	});
 
 	test("zoomed views show a breadcrumb, keep the widget highlighted, and spell out the way back", async () => {
-		const host = new TeamCommandHost();
+		const host = new TeamCommandHost(40, undefined, accentTheme);
 		try {
 			await host.openSnapshots(() => [liveSnapshot([])], (component) => {
 				const chevron = glyphs().chevron;
@@ -833,14 +1017,14 @@ describe("/team", () => {
 				component.handleInput?.("\r");
 				const messagesText = component.render(90).join("\n");
 				assert.match(messagesText, new RegExp(`Team: live-team-command-test ${chevron} Messages`), "Expected a breadcrumb path in the zoomed header.");
-				assert.match(messagesText, new RegExp(`${chevron} Messages · latest`), "Expected the zoomed widget to keep its focus marker.");
+				assert.match(messagesText, accentHeading("Messages"), "Expected the zoomed widget to keep its accent border.");
 				assert.match(messagesText, /Enter\/Esc back to team view/, "Expected the hint to name both ways back.");
 
 				component.handleInput?.("\u001b");
 				component.handleInput?.("\u001b[B");
 				component.handleInput?.("\r");
 				const logText = component.render(90).join("\n");
-				assert.match(logText, new RegExp(`Team: live-team-command-test ${chevron} Team Log`), "Expected the breadcrumb to name the zoomed log widget.");
+				assert.match(logText, new RegExp(`Team: live-team-command-test ${chevron} Log`), "Expected the breadcrumb to match the zoomed log panel.");
 				component.handleInput?.("\u001b");
 				close(component);
 			});
@@ -863,7 +1047,7 @@ describe("/team", () => {
 
 				snapshots = [liveSnapshot([])];
 				const text = component.render(90).join("\n");
-				assert.match(text, /Team Status/, "Expected the reappeared team to open on the dashboard, not zoomed.");
+				assert.match(text, /Status · latest/, "Expected the reappeared team to open on the dashboard, not zoomed.");
 				assert.doesNotMatch(text, /Esc back/);
 				close(component);
 			});
@@ -893,7 +1077,7 @@ describe("/team", () => {
 				const emptyLines = component.render(90);
 				snapshot = liveSnapshot([...messages, ...logs]);
 				const populatedLines = component.render(90);
-				const borderIndexes = (lines: string[]) => lines.flatMap((line, index) => (/Messages|Team Log/.test(line) ? [index] : []));
+				const borderIndexes = (lines: string[]) => lines.flatMap((line, index) => (/Messages|╭─ Log ·/.test(line) ? [index] : []));
 				assert.deepEqual(borderIndexes(populatedLines), borderIndexes(emptyLines));
 
 				const text = populatedLines.join("\n");
