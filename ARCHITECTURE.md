@@ -206,11 +206,11 @@ Messages, context usage, and logs share `targets`. A team selects its teammates.
 
 `index.ts` registers `/team` only in the parent runtime. Its handler passes `openTeamOverview()` a source bound to that extension runtime's private owner symbol.
 
-`ownedTeamSnapshots(owner)` is the view and data boundary. It filters the module-level team map by owner, then copies each owned team's metadata, roster, statuses, and log into a `TeamSnapshot`. This ownership check prevents one Pi session's dashboard from exposing another session's teams.
+`ownedTeamSnapshots(owner, pulse)` is the view and data boundary. It filters the module-level team map by owner, then builds a `TeamSnapshot` with each owned team's metadata, roster, statuses, teammate facts, and log. When a team has working teammates, the `working` field carries their count, based on the same `isWorking` predicate as the editor row, and the current pulse frame. The ownership check prevents one Pi session's dashboard from exposing another session's teams.
 
 `team-ui.ts` owns the read-only presentation layer. It defines `TeamSnapshot`, accepts only a `TeamSnapshotSource`, and never imports or changes `TeamState`. The view cannot send messages, change statuses, or reach teammate processes.
 
-The overlay calls its snapshot source on every render. A 500 ms timer requests a new render while the overlay is open. Live data therefore comes from fresh parent-owned snapshots instead of view-side state. Closing the overlay clears that timer.
+The overlay calls its snapshot source on every render. Its 500 ms timer requests regular refreshes while the overlay is open and is cleared on close. The header's working pulse uses the editor row's current frame: the editor's existing 320 ms timer already requests TUI redraws, so the overlay needs no pulse timer of its own.
 
 With no snapshots, the command renders an empty state. One snapshot opens directly. Multiple snapshots render a selector before the dashboard.
 
