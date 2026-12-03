@@ -690,7 +690,6 @@ function ownedTeamSnapshots(owner: symbol): TeamSnapshot[] {
 		.map((team) => ({
 			name: team.name,
 			created: team.created,
-			transports: (["rpc", "herdr"] as const).filter((transport) => [...team.members.values()].some((teammate) => teammate.alive && teammate.transport === transport)),
 			roster: [...team.members.keys()],
 			statuses: formatStatus(team),
 			teammates: teammateViews(team),

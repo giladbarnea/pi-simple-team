@@ -208,8 +208,6 @@ Messages, context usage, and logs share `targets`. A team selects its teammates.
 
 `ownedTeamSnapshots(owner)` is the view and data boundary. It filters the module-level team map by owner, then copies each owned team's metadata, roster, statuses, and log into a `TeamSnapshot`. This ownership check prevents one Pi session's dashboard from exposing another session's teams.
 
-The snapshot derives transports from live members, so the header can show `RPC + Herdr` for a mixed team.
-
 `team-ui.ts` owns the read-only presentation layer. It defines `TeamSnapshot`, accepts only a `TeamSnapshotSource`, and never imports or changes `TeamState`. The view cannot send messages, change statuses, or reach teammate processes.
 
 The overlay calls its snapshot source on every render. A 500 ms timer requests a new render while the overlay is open. Live data therefore comes from fresh parent-owned snapshots instead of view-side state. Closing the overlay clears that timer.
@@ -226,7 +224,7 @@ The message region turns `send` and `main_message` entries into message views. I
 
 The log region excludes messages and their delivery entries: `send`, `deliver`, `ack`, and `main_message`. This separation prevents message activity from duplicating the message view. The region folds all retained non-message entries, then shows the newest rows that fit in chronological order. The log's own 1000-entry retention is the only cap.
 
-Every region uses middle truncation for horizontal overflow. This preserves both ends of names, status phrases, messages, and event rows without changing the fixed layout.
+Messages and Log rows cut horizontal overflow from the middle; the Status panel cuts phrases at the end to leave room for timestamps. The overlay renders only retained prose as Markdown, with each side of a middle cut rendered separately. Fenced message code and technical Log details such as tool arguments, results, and runtime summaries stay literal. Unchanged fragments reuse the previous frame's rendering.
 
 The dashboard shows only live teams owned by the current parent runtime. Dormant attachments become visible after `team_resume` restores them into that runtime.
 

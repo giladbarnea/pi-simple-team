@@ -75,7 +75,8 @@ type MarkdownTeamLine = { prefix: string; markdown: string; markdownTheme: Markd
 type FactTeamLine = { prefix: string; row: FactRow; table: FactTable };
 
 /** A row with a right-aligned part. With `rightFrom`, the right part shows only at that width or wider, so it never clips the left part. */
-type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number };
+type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string };
+type StatusPreview = (text: string, width: number) => string;
 
 export type TeamLine = string | { prefix: string; text: string } | RightAlignedTeamLine | MarkdownTeamLine | FactTeamLine;
 
@@ -93,17 +94,19 @@ function isFactTeamLine(line: TeamLine): line is FactTeamLine {
 
 export function teamLineText(line: TeamLine): string {
 	if (typeof line === "string") return line;
-	if (isRightAlignedTeamLine(line)) return `${line.left}${line.right}`.trimEnd();
+	if (isRightAlignedTeamLine(line)) return `${line.leftPrefix ?? ""}${line.left}${line.right}`.trimEnd();
 	if (isMarkdownTeamLine(line)) return `${line.prefix}${line.markdown}`.trimEnd();
 	if (isFactTeamLine(line)) return `${line.prefix}${line.table.full(line.row)}`.trimEnd();
 	return `${line.prefix}${line.text}`.trimEnd();
 }
 
-/** rightAlignedLine("left", "right", 12) === "left   right" */
-function rightAlignedLine(left: string, right: string, width: number): string {
-	const rightText = truncateToWidth(right, width, glyphs().ellipsis);
+/** rightAlignedLine({ left: "left", right: "right" }, 12) === "left   right" */
+function rightAlignedLine(line: RightAlignedTeamLine, width: number, preview?: StatusPreview): string {
+	const rightText = truncateToWidth(line.right, width, glyphs().ellipsis);
 	const leftWidth = Math.max(0, width - visibleLength(rightText));
-	return `${truncateToWidth(left, leftWidth, glyphs().ellipsis, true)}${rightText}`;
+	const prefix = line.leftPrefix ?? "";
+	const left = preview && line.leftPrefix !== undefined ? preview(line.left, leftWidth - visibleLength(prefix)) : line.left;
+	return `${truncateToWidth(`${prefix}${left}`, leftWidth, glyphs().ellipsis, true)}${rightText}`;
 }
 
 function wrapTeamLine(line: TeamLine, width: number): string[] {
@@ -123,14 +126,14 @@ function clipToWidth(line: string, width: number): string {
 }
 
 /** Clips each logical line to exactly `width` columns, with no right-margin guard. */
-export function clipTeamLines(lines: TeamLine[], width: number): string[] {
-	return lines.map((line) => clipToWidth(clipTeamLine(line, width), width));
+export function clipTeamLines(lines: TeamLine[], width: number, preview?: StatusPreview): string[] {
+	return lines.map((line) => clipToWidth(clipTeamLine(line, width, preview), width));
 }
 
-function clipTeamLine(line: TeamLine, width: number): string {
+function clipTeamLine(line: TeamLine, width: number, preview?: StatusPreview): string {
 	if (isFactTeamLine(line)) return `${line.prefix}${line.table.fit(line.row, width - visibleLength(line.prefix))}`;
-	if (isRightAlignedTeamLine(line) && width < (line.rightFrom ?? 0)) return clipToWidth(line.left, width);
-	return isRightAlignedTeamLine(line) ? rightAlignedLine(line.left, line.right, width) : clipToWidth(teamLineText(line), width);
+	if (isRightAlignedTeamLine(line) && width < (line.rightFrom ?? 0)) return clipToWidth(`${line.leftPrefix ?? ""}${line.left}`, width);
+	return isRightAlignedTeamLine(line) ? rightAlignedLine(line, width, preview) : clipToWidth(teamLineText(line), width);
 }
 
 /** Clips each logical line to the render width (collapsed) or wraps it (expanded). */
@@ -210,7 +213,7 @@ function teammateTree<Row extends FactRow>(
 
 /** A status row's phrase sits on its own line under the facts, with its time right-aligned. */
 function statusPhraseLine(theme: ThemeLike, indent: string, status: TeamStatusView): TeamLine {
-	return { left: `${indent}${status.phrase}`, right: theme.fg("dim", ` ${relativeTimeText(status.updated)}`) };
+	return { leftPrefix: indent, left: status.phrase, right: theme.fg("dim", ` ${relativeTimeText(status.updated)}`) };
 }
 
 type StatusRow = FactRow & { entry: TeamStatusView };
@@ -535,7 +538,7 @@ export interface CodeModeLogRow extends CodeModeResult {
 }
 
 type LogDetail =
-	| { style: "text"; text: string }
+	| { style: "text"; text: string; markdown?: true }
 	| { style: "actors"; names: string[] }
 	| { style: "loud"; token: string; text: string };
 
@@ -587,10 +590,14 @@ function textDetail(text: string): LogDetail {
 	return { style: "text", text };
 }
 
+function proseDetail(text: string): LogDetail {
+	return { style: "text", text, markdown: true };
+}
+
 function messageDetails(recipients: string[], text: string, interrupt: boolean): LogDetail[] {
 	const details: LogDetail[] = [{ style: "actors", names: recipients }];
 	if (interrupt) details.push({ style: "loud", token: "warning", text: "interrupt" });
-	details.push(textDetail(text));
+	details.push(proseDetail(text));
 	return details;
 }
 
@@ -682,7 +689,7 @@ export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 		if (entry.kind === "status") {
 			const word = typeof details.word === "string" ? details.word : "";
 			const phrase = typeof details.phrase === "string" ? details.phrase : "";
-			actions.push({ ...base, icon: "bullet", iconToken: "borderMuted", action: "status", details: [textDetail(word), textDetail(phrase)] });
+			actions.push({ ...base, icon: "bullet", iconToken: "borderMuted", action: "status", details: [textDetail(word), proseDetail(phrase)] });
 			continue;
 		}
 		if (entry.kind === "agent_start") {
@@ -739,10 +746,24 @@ function logIconGlyph(icon: LogIcon): string {
 	return map[icon];
 }
 
-function renderLogDetail(theme: ThemeLike, detail: LogDetail, roster: string[]): string {
-	if (detail.style === "text") return theme.fg("muted", detail.text);
-	if (detail.style === "actors") return detail.names.map((name) => theme.fg(actorHueToken(name, roster), name)).join(theme.fg("muted", ", "));
-	return theme.fg(detail.token, detail.text);
+interface LogBodyRow {
+	prefix: string;
+	details: LogDetail[];
+}
+
+/** Turns only a visible row's details into preview parts. The Log tool renders the same parts as plain text. */
+export function logBodyParts(theme: ThemeLike, row: string | LogBodyRow, roster: string[]): [string, ...Array<string | { text: string; color: string; markdown?: true }>] {
+	if (typeof row === "string") return [row];
+	const dot = theme.fg("muted", glyphs().dot);
+	const parts: ReturnType<typeof logBodyParts> = [row.prefix];
+	for (const detail of row.details) {
+		if (detail.style === "text" && !detail.text) continue;
+		parts.push(dot, detail.style === "actors"
+			? detail.names.map((name) => theme.fg(actorHueToken(name, roster), name)).join(theme.fg("muted", ", "))
+			: detail.style === "text" ? { text: detail.text, color: "muted", markdown: detail.markdown }
+				: { text: detail.text, color: detail.token });
+	}
+	return parts;
 }
 
 const LOG_ROW_INDENT = "  ";
@@ -761,7 +782,7 @@ function dayDividerLine(theme: ThemeLike, epochMilliseconds: number): string {
 }
 
 /** Log rows show short relative time under an hour and absolute HH:MM:SS after; day dividers carry the date whenever a row is not from "today". */
-function actionRows(theme: ThemeLike, actions: LogAction[], roster: string[], nowMilliseconds: number, codeModeRows?: CodeModeLogRow[]): string[] {
+export function logBodyRows(theme: ThemeLike, actions: LogAction[], roster: string[], nowMilliseconds: number, codeModeRows?: CodeModeLogRow[]): Array<string | LogBodyRow> {
 	const g = glyphs();
 	const seqWidth = Math.max(...actions.map((action) => `#${action.sequence}`.length));
 	const times = actions.map((action) => logRowTime(action.epochMilliseconds, nowMilliseconds));
@@ -769,7 +790,7 @@ function actionRows(theme: ThemeLike, actions: LogAction[], roster: string[], no
 	const whoWidth = Math.max(...actions.map((action) => action.who.length));
 	const actionWidth = Math.max(...actions.map((action) => action.action.length));
 	const iconWidth = Math.max(...actions.map((action) => visibleLength(logIconGlyph(action.icon))));
-	const rows: string[] = [];
+	const rows: Array<string | LogBodyRow> = [];
 	let previousWho: string | undefined;
 	let previousEpoch = nowMilliseconds;
 	for (const [index, action] of actions.entries()) {
@@ -783,13 +804,9 @@ function actionRows(theme: ThemeLike, actions: LogAction[], roster: string[], no
 		previousWho = action.who;
 		const icon = theme.fg(action.iconToken, padVisible(logIconGlyph(action.icon), iconWidth));
 		const actionName = theme.fg("text", padVisible(action.action, actionWidth));
-		const dot = theme.fg("muted", g.dot);
-		const detailText = action.details
-			.filter((detail) => detail.style !== "text" || detail.text.length > 0)
-			.map((detail) => renderLogDetail(theme, detail, roster))
-			.join(dot);
 		if (action.codeModeResult) codeModeRows?.push({ ...action.codeModeResult, sequence: action.sequence, who: action.who, bodyIndex: rows.length });
-		rows.push(`${logChrome(theme, action.sequence, seqWidth, times[index]!, timeWidth)} ${whoStyled}  ${icon} ${actionName}${detailText ? `${dot}${detailText}` : ""}`);
+		const prefix = `${logChrome(theme, action.sequence, seqWidth, times[index]!, timeWidth)} ${whoStyled}  ${icon} ${actionName}`;
+		rows.push({ prefix, details: action.details });
 	}
 	return rows;
 }
@@ -827,7 +844,10 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView, codeMode
 	const footer = view.nextCursor
 		? `${LOG_ROW_INDENT}${theme.fg("muted", `${g.ellipsis} older events${g.dot}cursor "${view.nextCursor}"`)}`
 		: undefined;
-	const rows = actionRows(theme, actions, view.roster ?? [], view.nowMilliseconds ?? Date.now(), codeModeRows);
+	const roster = view.roster ?? [];
+	const rows = logBodyRows(theme, actions, roster, view.nowMilliseconds ?? Date.now(), codeModeRows).map((row) =>
+		logBodyParts(theme, row, roster).map((part) => typeof part === "string" ? part : theme.fg(part.color, part.text)).join(""),
+	);
 	return [header, ...rows, ...(footer ? [footer] : [])];
 }
 
@@ -835,7 +855,7 @@ export function teamMessageLines(theme: ThemeLike, details: TeamMessageDetails, 
 	return [teamMessageHeader(theme, details, roster), ...quotedBody(theme, details.message, { lineLimit, barToken: "accent" })];
 }
 
-function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[]): string {
+export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[]): string {
 	const g = glyphs();
 	return [
 		theme.fg("accent", `${g.diamond} `),

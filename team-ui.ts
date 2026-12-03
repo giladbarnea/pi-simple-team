@@ -6,9 +6,10 @@ import {
 	memberRows,
 	relativeTimeText,
 	clipTeamLines,
-	teamLineText,
-	teamLogLines,
-	teamMessageLines,
+	foldLogEntries,
+	logBodyParts,
+	logBodyRows,
+	teamMessageHeader,
 	type CodeModeLogRow,
 	type TeammateView,
 	type TeamMessageDetails,
@@ -16,12 +17,12 @@ import {
 	type ThemeLike,
 } from "./render.ts";
 import { glyphs } from "./render-support/glyphs.ts";
+import { PreviewMarkdown } from "./team-preview.ts";
 import type { TeamLogEntry, TeamLogKind } from "./teamlog.ts";
 
 export interface TeamSnapshot {
 	name: string;
 	created: string;
-	transports: readonly ("rpc" | "herdr")[];
 	roster: string[];
 	statuses: Record<string, TeamStatusView>;
 	teammates: Record<string, TeammateView>;
@@ -111,7 +112,29 @@ function recentStatuses(statuses: Record<string, TeamStatusView>, limit: number)
 		.slice(0, limit);
 }
 
-function limitMessageRows(lines: string[], height: number): string[] {
+type MessageBodyLine = { prefix: string; text: string; markdown?: true };
+type MessageLine = string | MessageBodyLine;
+
+/** messageBodyLines("```\ncode\n```\ntext", "").map((line) => !!line.markdown) -> [false, false, false, true] */
+function messageBodyLines(message: string, prefix: string): MessageBodyLine[] {
+	let fence: string | undefined;
+	return message.split(/\r?\n/).map((text) => {
+		const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+		const marker = match?.[1];
+		const info = match?.[2] ?? "";
+		if (fence) {
+			if (marker?.startsWith(fence) && !info.trim()) fence = undefined;
+			return { prefix, text };
+		}
+		if (marker && (marker.startsWith("~") || !info.includes("`"))) {
+			fence = marker;
+			return { prefix, text };
+		}
+		return { prefix, text, markdown: true };
+	});
+}
+
+function limitMessageRows(lines: MessageLine[], height: number): MessageLine[] {
 	if (lines.length <= height) return lines;
 	if (height <= 0) return [];
 	if (height === 1) return [lines[0]!];
@@ -130,17 +153,17 @@ function limitMessageRows(lines: string[], height: number): string[] {
 }
 
 interface MessageLineSelection {
-	lines: string[];
+	lines: MessageLine[];
 	messageCount: number;
 }
 
-/** selectNewestMessageLines([["old"], ["new"]], 1).lines[0] === "new" */
-function selectNewestMessageLines(groups: string[][], height: number): MessageLineSelection {
-	const selectedGroups: string[][] = [];
+/** Selects groups from newest to oldest, formatting only the groups that reach the height boundary. */
+function selectNewestMessageLines(messages: TeamMessageDetails[], height: number, linesFor: (message: TeamMessageDetails) => MessageLine[]): MessageLineSelection {
+	const selectedGroups: MessageLine[][] = [];
 	let remainingHeight = height;
 
-	for (let index = groups.length - 1; index >= 0; index--) {
-		const group = groups[index]!;
+	for (let index = messages.length - 1; index >= 0 && remainingHeight > 0; index--) {
+		const group = linesFor(messages[index]!);
 		const separatorHeight = selectedGroups.length > 0 ? 1 : 0;
 		if (group.length + separatorHeight <= remainingHeight) {
 			selectedGroups.unshift(group);
@@ -170,6 +193,7 @@ class TeamOverviewOverlay implements Component {
 	private openLogOutput?: OpenLogOutput;
 	private refreshTimer?: ReturnType<typeof setInterval>;
 	private closed = false;
+	private readonly previews: PreviewMarkdown;
 
 	constructor(
 		private readonly tui: TUI,
@@ -177,6 +201,7 @@ class TeamOverviewOverlay implements Component {
 		private readonly teamSource: TeamSnapshotSource,
 		private readonly done: () => void,
 	) {
+		this.previews = new PreviewMarkdown(theme);
 		this.refreshTimer = setInterval(() => this.tui.requestRender(), LIVE_REFRESH_INTERVAL_MILLISECONDS);
 		this.refreshTimer.unref?.();
 	}
@@ -275,6 +300,7 @@ class TeamOverviewOverlay implements Component {
 	}
 
 	render(width: number): string[] {
+		this.previews.nextFrame();
 		const height = Math.max(4, Math.floor(this.tui.terminal.rows * 0.9));
 		const teams = this.teamSource();
 		if (this.selectedTeamName && !teams.some((candidate) => candidate.name === this.selectedTeamName)) {
@@ -294,6 +320,7 @@ class TeamOverviewOverlay implements Component {
 	}
 
 	invalidate(): void {
+		this.previews.invalidate();
 		this.selector?.invalidate();
 	}
 
@@ -334,49 +361,47 @@ class TeamOverviewOverlay implements Component {
 	}
 
 	private headerRegion(team: TeamSnapshot, hint: string, contentWidth: number, headerHeight: number, breadcrumb?: string): string[] {
-		const transport = team.transports.map((transport) => transport === "herdr" ? "Herdr" : "RPC").join(" + ") || "RPC";
 		const metadata = [
 			`Created ${relativeTimeText(team.created)}`,
 			`${team.roster.length} teammate${team.roster.length === 1 ? "" : "s"}`,
-			transport,
 			hint,
 		].join(" · ");
 		const title = breadcrumb ? `Team: ${team.name} ${glyphs().chevron} ${breadcrumb}` : `Team: ${team.name}`;
 		return this.region(this.theme.fg("accent", this.theme.bold(title)), [this.theme.fg("muted", metadata)], contentWidth, headerHeight);
 	}
 
-	private messageWidget(team: TeamSnapshot, contentHeight: number): WidgetView {
+	private messageWidget(team: TeamSnapshot, bodyWidth: number, contentHeight: number): WidgetView {
 		const allMessages = team.log.flatMap((entry) => {
 			const message = teamMessage(entry);
 			return message ? [message] : [];
 		});
-		const messageGroups = allMessages.map((message) => teamMessageLines(this.theme, message, team.roster).map((line) =>
-			teamLineText(typeof line === "object" && "prefix" in line
-				? { ...line, prefix: `${this.theme.fg("dim", glyphs().codeBar)} ` }
-				: line),
-		));
-		const selectedMessages = selectNewestMessageLines(messageGroups, Math.max(0, contentHeight));
-		const lines = selectedMessages.lines.length > 0 ? selectedMessages.lines : [this.theme.fg("muted", "No recent messages.")];
+		const prefix = `${this.theme.fg("dim", glyphs().codeBar)} `;
+		const selectedMessages = selectNewestMessageLines(allMessages, Math.max(0, contentHeight), (message) => [
+			teamMessageHeader(this.theme, message, team.roster),
+			...messageBodyLines(message.message, prefix),
+		]);
+		const lines = selectedMessages.lines.map((line) => typeof line === "string" ? line
+			: `${line.prefix}${this.previews.render([{ text: line.text, markdown: line.markdown }], bodyWidth - visibleWidth(line.prefix), "middle")}`);
+		if (lines.length === 0) lines.push(this.theme.fg("muted", "No recent messages."));
 		return { title: `Messages · latest ${selectedMessages.messageCount} of ${allMessages.length}`, lines };
 	}
 
-	private logWidget(team: TeamSnapshot, contentHeight: number, selectable = false): WidgetView {
+	private logWidget(team: TeamSnapshot, bodyWidth: number, contentHeight: number, selectable = false): WidgetView {
 		const allLogEntries = team.log.filter((entry) => !MESSAGE_LOG_KINDS.has(entry.kind));
 		const codeModeRows: CodeModeLogRow[] | undefined = selectable ? [] : undefined;
-		const renderedLogLines = teamLogLines(this.theme, {
-			team: team.name,
-			roster: team.roster,
-			entries: allLogEntries,
-			totalMatched: allLogEntries.length,
-			returned: allLogEntries.length,
-		}, codeModeRows).slice(1);
+		const rows = allLogEntries.length === 0 ? [`  ${this.theme.fg("muted", "no matching events")}`]
+			: logBodyRows(this.theme, foldLogEntries(allLogEntries), team.roster, Date.now(), codeModeRows);
 		const bodyHeight = Math.max(0, contentHeight);
-		const latestStart = Math.max(0, renderedLogLines.length - bodyHeight);
+		const latestStart = Math.max(0, rows.length - bodyHeight);
 		const selectedIndex = codeModeRows?.findIndex((row) => row.sequence === this.selectedLogSequence) ?? -1;
 		const selected = codeModeRows?.[selectedIndex];
 		const start = selected ? Math.min(selected.bodyIndex, latestStart) : latestStart;
-		const lines = renderedLogLines.slice(start, start + bodyHeight).map((line) => sliceByColumn(line, 2, visibleWidth(line)));
-		const title = `Team Log ${team.name} · ${start === latestStart ? "latest" : "older"} ${lines.length} rows · ${allLogEntries.length} events`;
+		const lines = rows.slice(start, start + bodyHeight).map((row) => {
+			const parts = logBodyParts(this.theme, row, team.roster);
+			parts[0] = sliceByColumn(parts[0], 2, visibleWidth(parts[0]));
+			return this.previews.render(parts, bodyWidth, "middle");
+		});
+		const title = `Log · ${start === latestStart ? "latest" : "older"} ${lines.length} rows · ${allLogEntries.length} events`;
 		if (!codeModeRows) return { title, lines };
 
 		const newest = codeModeRows.at(-1);
@@ -414,15 +439,17 @@ class TeamOverviewOverlay implements Component {
 		const messageHeight = Math.max(1, Math.min(feedHeight - LOG_MINIMUM_HEIGHT, Math.max(MESSAGES_MINIMUM_HEIGHT, Math.round(feedHeight * 0.55))));
 		const logHeight = feedHeight - messageHeight;
 
+		const bodyWidth = Math.max(0, contentWidth - 3);
 		const statuses = recentStatuses(team.statuses, statusCount);
-		const statusLines = clipTeamLines(memberRows(this.theme, Object.fromEntries(statuses), team.teammates, team.roster), Math.max(1, contentWidth - 3));
+		const statusLines = clipTeamLines(memberRows(this.theme, Object.fromEntries(statuses), team.teammates, team.roster), Math.max(1, bodyWidth),
+			(text, width) => this.previews.render([{ text, markdown: true }], width, "end"));
 
-		const messages = this.messageWidget(team, messageHeight - 2);
-		const log = this.logWidget(team, logHeight - 2);
+		const messages = this.messageWidget(team, bodyWidth, messageHeight - 2);
+		const log = this.logWidget(team, bodyWidth, logHeight - 2);
 
 		const content = [
 			...this.headerRegion(team, "↑↓ widget · Enter zoom · Esc close", contentWidth, headerHeight),
-			...this.region(`Team Status ${team.name} · latest ${statuses.length} of ${Object.keys(team.statuses).length}`, statusLines, contentWidth, statusHeight),
+			...this.region(`Status · latest ${statuses.length} of ${Object.keys(team.statuses).length}`, statusLines, contentWidth, statusHeight),
 			...this.region(messages.title, messages.lines, contentWidth, messageHeight, this.focusedWidget === "messages"),
 			...this.region(log.title, log.lines, contentWidth, logHeight, this.focusedWidget === "log"),
 		];
@@ -435,10 +462,11 @@ class TeamOverviewOverlay implements Component {
 		const headerHeight = Math.min(3, Math.max(1, contentHeight - 3));
 		const widgetHeight = Math.max(1, contentHeight - headerHeight);
 		const output = this.openLogOutput;
+		const bodyWidth = Math.max(0, contentWidth - 3);
 		const view = output
-			? this.outputWidget(output, Math.max(1, contentWidth - 3), Math.max(0, widgetHeight - 2))
-			: widget === "messages" ? this.messageWidget(team, widgetHeight - 2) : this.logWidget(team, widgetHeight - 2, true);
-		const breadcrumb = output ? `Team Log ${glyphs().chevron} Code Mode #${output.row.sequence}` : widget === "messages" ? "Messages" : "Team Log";
+			? this.outputWidget(output, Math.max(1, bodyWidth), Math.max(0, widgetHeight - 2))
+			: widget === "messages" ? this.messageWidget(team, bodyWidth, widgetHeight - 2) : this.logWidget(team, bodyWidth, widgetHeight - 2, true);
+		const breadcrumb = output ? `Log ${glyphs().chevron} Code Mode #${output.row.sequence}` : widget === "messages" ? "Messages" : "Log";
 		const hint = view.hint ?? "Enter/Esc back to team view";
 		const content = [
 			...this.headerRegion(team, hint, contentWidth, headerHeight, breadcrumb),
@@ -459,7 +487,7 @@ class TeamOverviewOverlay implements Component {
 
 		const innerWidth = frameWidth - 2;
 		const labelWidth = Math.max(0, innerWidth - 3);
-		const label = middleTruncateToWidth(focused ? `${glyphs().chevron} ${title}` : title, labelWidth);
+		const label = middleTruncateToWidth(title, labelWidth);
 		const topFill = "─".repeat(Math.max(0, innerWidth - 3 - visibleWidth(label)));
 		const top = innerWidth < 3 ? border(`╭${"─".repeat(innerWidth)}╮`) : `${border("╭─ ")}${label}${border(` ${topFill}╮`)}`;
 		if (height === 1) return [top];

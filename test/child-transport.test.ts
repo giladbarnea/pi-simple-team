@@ -1792,7 +1792,7 @@ describe("Herdr pane teammate ends notify main like background teammate ends", (
 });
 
 describe("visible Herdr teammates", () => {
-	test("the live team dashboard reports mixed transports from actual members", async () => {
+	test("the live team dashboard leaves transports out of a mixed team's header (issue 71)", async () => {
 		const fake = installFakeCommands();
 		const host = new ExtensionHost();
 		let output = "";
@@ -1809,7 +1809,9 @@ describe("visible Herdr teammates", () => {
 				output = component.render(200).join("\n");
 				component.handleInput?.("\u001b");
 			} } } as unknown as ExtensionCommandContext);
-			assert.match(output, /RPC \+ Herdr/, "The dashboard must not label a mixed team as only RPC.");
+			const header = output.split("\n").find((line) => line.includes("Created")) ?? "";
+			assert.match(header, /Created .* · 2 teammates · ↑↓ widget · Enter zoom · Esc close/);
+			assert.doesNotMatch(header, /RPC|Herdr/, "The dashboard must not list either transport in the team header.");
 		} finally {
 			await host.shutdown();
 			fake.restore();
