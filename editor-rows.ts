@@ -55,6 +55,10 @@ export class EditorRows implements Component {
 
 	constructor(private readonly ui: ExtensionUIContext) {}
 
+	get workingPulse(): string {
+		return pulseFrames[this.pulse]!;
+	}
+
 	setWorkers(workers: readonly { team: string; name: string }[]): void {
 		const counts = new Map<string, number>();
 		for (const { name } of workers) counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -132,7 +136,7 @@ export class EditorRows implements Component {
 			if (this.workingLayout?.width !== width) this.workingLayout = { width, names: fittingWorkers(this.workers, width - pulseWidth) };
 			const names = this.workingLayout.names;
 			lines.push(names
-				? ` ${this.theme.fg("accent", pulseFrames[this.pulse]!)} ${this.theme.fg("muted", names)}`
+				? ` ${this.theme.fg("accent", this.workingPulse)} ${this.theme.fg("muted", names)}`
 				: this.theme.fg("muted", truncateToWidth(`${this.workers.length} working`, width)));
 		}
 		if (this.countdown) {

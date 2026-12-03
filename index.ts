@@ -673,9 +673,14 @@ function teammateViews(team: TeamState): Record<string, TeammateView> {
 	}]));
 }
 
+/** @example workingTeammates(stoppingTeam) // [] */
+function workingTeammates(team: TeamState): TeammateState[] {
+	return team.stopping ? [] : [...team.members.values()].filter(isWorking);
+}
+
 function ownedWorkingTeammates(owner: symbol): Array<{ team: string; name: string }> {
-	return [...teams.values()].filter((team) => team.owner === owner && !team.stopping)
-		.flatMap((team) => [...team.members.values()].filter(isWorking).map((teammate) => ({ team: team.name, name: teammate.name })));
+	return [...teams.values()].filter((team) => team.owner === owner)
+		.flatMap((team) => workingTeammates(team).map((teammate) => ({ team: team.name, name: teammate.name })));
 }
 
 function changeWorking(team: TeamState, teammate: TeammateState, change: () => void): void {
@@ -684,17 +689,21 @@ function changeWorking(team: TeamState, teammate: TeammateState, change: () => v
 	if (previous !== isWorking(teammate)) team.workingChanged();
 }
 
-function ownedTeamSnapshots(owner: symbol): TeamSnapshot[] {
+function ownedTeamSnapshots(owner: symbol, pulse: string | undefined): TeamSnapshot[] {
 	return [...teams.values()]
 		.filter((team) => team.owner === owner)
-		.map((team) => ({
-			name: team.name,
-			created: team.created,
-			roster: [...team.members.keys()],
-			statuses: formatStatus(team),
-			teammates: teammateViews(team),
-			log: [...team.log],
-		}));
+		.map((team) => {
+			const count = workingTeammates(team).length;
+			return {
+				name: team.name,
+				created: team.created,
+				roster: [...team.members.keys()],
+				statuses: formatStatus(team),
+				teammates: teammateViews(team),
+				log: [...team.log],
+				working: count > 0 && pulse !== undefined ? { count, pulse } : undefined,
+			};
+		});
 }
 
 function updateStatus(team: TeamState, participant: string, word?: string, phrase?: string): void {
@@ -1896,7 +1905,8 @@ export default function (pi: ExtensionAPI) {
 	pi.registerCommand("team", {
 		description: "Open a read-only team overview",
 		handler: async (_args, context) => {
-			await openTeamOverview(context, () => ownedTeamSnapshots(owner));
+			// The editor pulse already requests a TUI redraw, including the overlay.
+			await openTeamOverview(context, () => ownedTeamSnapshots(owner, editorRows?.workingPulse));
 		},
 	});
 
