@@ -9,13 +9,11 @@ import type { MarkdownTheme } from "@earendil-works/pi-tui";
 import { registerChildTools } from "../child-tools.ts";
 import { stableRenderWidth, stripAnsi, visibleLength } from "../render-support/ansi.ts";
 import { GLYPHS, recordProjectTrust } from "../render-support/glyphs.ts";
-import { ReminderRedrawClock } from "../reminder-clock.ts";
 import {
 	TeamLines,
 	actorHueToken,
 	allTeamsStatusLines,
 	formatCharCount,
-	renderReminderToolResult,
 	renderTeamMessage,
 	renderTeamToolCall,
 	renderTeamToolResult,
@@ -66,24 +64,6 @@ const taggingTheme: ThemeLike = {
 	bold: (text: string) => text,
 	fg: (token: string, text: string) => `«${token}:${text}»`,
 };
-
-test("Schedule Reminder distinguishes completed, cancelled and unavailable rows by shape and theme role", () => {
-	const clock = new ReminderRedrawClock();
-	const cases = [
-		{ state: "pending", icon: /^«toolBullet:● »/, bar: "toolBullet:▌", time: "accent", label: "" },
-		{ state: "delivered", icon: /^«customMessageLabel:✓» /, bar: "customMessageLabel:│", time: "text", label: "" },
-		{ state: "cancelled", icon: /^«muted:─» /, bar: "muted:┆", time: "muted", label: "cancelled" },
-		{ state: "gone", icon: /^«warning:○» /, bar: "warning:·", time: "muted", label: "unavailable" },
-	] as const;
-	for (const { state, icon, bar, time, label } of cases) {
-		const result = { details: { scheduledAt: new Date(2026, 10, 7, 11, 15).toISOString(), message: "Check the build." } };
-		const [header, body] = renderReminderToolResult(result, { expanded: false }, taggingTheme, {}, clock, () => state, () => true).render(180);
-		expect(header).toMatch(icon);
-		expect(body).toBe(`  «${bar}» Check the build.`);
-		expect(header).toContain(`«${time}:for Nov 7, 11:15am»`);
-		if (label) expect(header).toContain(`«muted:${label}»`);
-	}
-});
 
 const g = GLYPHS.unicode;
 

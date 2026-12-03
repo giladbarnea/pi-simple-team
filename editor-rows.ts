@@ -1,20 +1,14 @@
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
-import { relativeReminderDue, reminderDueLabels, reminderTimeToken, type ReminderRowState } from "./reminder-presentation.ts";
-import { nextElapsedChange } from "./teamlog.ts";
+import type { PendingReminder } from "@giladbarnea/pi-wake";
+import { nextElapsedChange, relativeReminderDue, reminderDueLabels, reminderTimeToken } from "@giladbarnea/pi-wake/presentation";
 
 const widgetKey = "pi-simple-team-editor-rows";
 const pulseFrames = ["●••", "•●•", "••●"] as const;
 const pulseInterval = 320;
 const pulseWidth = 5;
 const separator = " · ";
-
-interface ReminderCandidate {
-	slug: string;
-	wakeAt: Date;
-	state: ReminderRowState;
-}
 
 /** @example fittingWorkers(["reviewer", "fixer"], 24) // "reviewer · fixer working" */
 function fittingWorkers(names: readonly string[], width: number): string | undefined {
@@ -81,11 +75,10 @@ export class EditorRows implements Component {
 		this.refresh();
 	}
 
-	setReminders(reminders: Iterable<ReminderCandidate>): void {
-		let next: ReminderCandidate | undefined;
+	setReminders(reminders: Iterable<PendingReminder>): void {
+		let next: PendingReminder | undefined;
 		let count = 0;
 		for (const reminder of reminders) {
-			if (reminder.state !== "pending") continue;
 			count++;
 			if (!next || reminder.wakeAt < next.wakeAt) next = reminder;
 		}

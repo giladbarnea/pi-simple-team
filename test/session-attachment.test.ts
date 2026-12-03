@@ -58,6 +58,8 @@ async function startMain(directory: string) {
 	const api = {
 		on: (event: string, handler: (event: JsonRecord, context: ExtensionContext) => Promise<void>) => handlers.set(event, [...handlers.get(event) ?? [], handler]),
 		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
+		getCommands: () => [],
+		registerToolRenderer: () => undefined,
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		sendMessage: (message: { content: string }) => notices.push(message.content),
 	} as unknown as ExtensionAPI;

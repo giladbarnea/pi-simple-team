@@ -7,7 +7,8 @@ import { describe, test } from "bun:test";
 import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { childToolNames } from "../child-tools.ts";
 import teamExtension from "../index.ts";
-import { reminderType, type ReminderRecord } from "../reminder-records.ts";
+import { registerReminders } from "@giladbarnea/pi-wake";
+import { reminderType, type ReminderRecord } from "@giladbarnea/pi-wake/records";
 import { canonicalProjectDirectory, claimTeamLease, listTeamManifests, writeTeamManifest } from "../team-registry.ts";
 import { loadAsBunStandalonePi, useEnvironment } from "./pi-launch.ts";
 
@@ -88,6 +89,8 @@ async function startMain(directory: string, herdr = false) {
 				if (event === "session_shutdown") shutdownHandlers.push(() => handler({ reason: "quit" }, context));
 			},
 			registerCommand: () => undefined, registerMessageRenderer: () => undefined,
+			getCommands: () => [],
+			registerToolRenderer: () => undefined,
 			sendMessage: (message: { content: string }) => notices.push(message.content),
 			registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		} as unknown as ExtensionAPI;
@@ -150,6 +153,30 @@ async function withMain(run: (main: Main, directory: string) => Promise<void>, h
 	} finally {
 		await main.close();
 		fs.rmSync(directory, { recursive: true, force: true });
+	}
+}
+
+/** Runs the bundled Pi Wake on a stopped teammate's own session, as that teammate's Pi would, so Wake itself writes the records. */
+async function withWakeIn(sessionFile: string, use: (execute: (name: string, params: JsonRecord) => Promise<ToolResult>) => Promise<void>): Promise<void> {
+	const manager = SessionManager.open(sessionFile);
+	const handlers = new Map<string, Array<(event: unknown, context: unknown) => unknown>>();
+	const tools = new Map<string, RegisteredTool>();
+	const pi = {
+		on: (event: string, handler: (event: unknown, context: unknown) => unknown) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+		getCommands: () => [],
+		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
+		registerToolRenderer: () => undefined,
+		appendEntry: (customType: string, data: unknown) => manager.appendCustomEntry(customType, data),
+		sendMessage: () => undefined,
+	} as unknown as ExtensionAPI;
+	registerReminders(pi);
+	const context = { sessionManager: manager, mode: "print", hasUI: false };
+	const emit = async (type: string) => { for (const handler of handlers.get(type) ?? []) await handler({ type }, context); };
+	await emit("session_start");
+	try {
+		await use((name, params) => tools.get(name)!.execute(`call-${name}`, params, new AbortController().signal, undefined, context));
+	} finally {
+		await emit("session_shutdown");
 	}
 }
 
@@ -470,7 +497,7 @@ realPi("team_remove_teammates", () => {
 			const now = new Date();
 			SessionManager.open(teammate.sessionFile).appendCustomEntry(reminderType, { sessionId: teammate.teammateId, id: "reminder-1", slug: "calm-otter", message: "Check the build.", armedAt: now.toISOString(), wakeAt: new Date(now.getTime() + 3_600_000).toISOString(), state: "pending" } satisfies ReminderRecord);
 			const history = fs.readFileSync(teammate.sessionFile);
-			const reminderError = { message: 'Teammate "x" has 1 pending reminder. Ask it to cancel them with cancel_reminders, resuming it first if it is stopped, then remove it. Nothing was removed.' };
+			const reminderError = { message: 'Teammate "x" has 1 pending reminder. Ask it to cancel them with cancel_wakes, resuming it first if it is stopped, then remove it. Nothing was removed.' };
 			await assert.rejects(main.execute("team_remove_teammates", { teammates: ["x"] }), reminderError);
 			assert.equal((await main.listed()).live, true);
 			await main.execute("team_shutdown", { team: teamName });
@@ -478,6 +505,25 @@ realPi("team_remove_teammates", () => {
 			await assert.rejects(main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] }), reminderError);
 			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x"]);
 			assert.deepEqual(fs.readFileSync(teammate.sessionFile), history);
+		});
+	});
+
+	test("refuses a stopped teammate with a wake its own Pi Wake armed, and removes it after Pi Wake cancels that wake", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false, [{ name: "x" }, { name: "y" }]);
+			const { teammate } = (await finishFirstTurns(main, ["x", "y"])).get("x")!;
+			await main.execute("team_shutdown", { team: teamName });
+			await withWakeIn(teammate.sessionFile, async (execute) => {
+				const armed = await execute("schedule_wake", { delayMinutes: 60, message: "Check the build." });
+				await assert.rejects(main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] }), {
+					message: 'Teammate "x" has 1 pending reminder. Ask it to cancel them with cancel_wakes, resuming it first if it is stopped, then remove it. Nothing was removed.',
+				});
+				assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x", "y"]);
+				await execute("cancel_wakes", { reminders: [armed.details.slug as string] });
+			});
+			const result = await main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] });
+			assert.deepEqual((result.details.removed as Array<{ name: string }>).map(({ name }) => name), ["x"]);
+			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["y"]);
 		});
 	});
 

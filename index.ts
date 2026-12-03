@@ -13,8 +13,8 @@ import { EditorRows } from "./editor-rows.ts";
 import { useModelNames } from "./model-names.ts";
 import { formatModelReference, formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
 import { validatePiCliArgs, type ValidatedPiCliArgs } from "./pi-cli-args.ts";
-import { ReminderRedrawClock } from "./reminder-clock.ts";
-import { latestReminderRecords, MAX_LIVE_REMINDER_ROWS, recentReminderCalls, reminderIdsByCall, reminderType, type ReminderRecord } from "./reminder-records.ts";
+import { registerReminders } from "@giladbarnea/pi-wake";
+import { latestReminderRecords } from "@giladbarnea/pi-wake/records";
 import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
 import { composeReattachmentMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
@@ -36,7 +36,7 @@ import {
 	type TeamManifestMember,
 } from "./team-registry.ts";
 import { appendTeamLog, filterTeamLog, normalizeChildEvent, pageTeamLog, preview, renderTeamLogPage, type TeamLogEntry } from "./teamlog.ts";
-import { renderContextUsageCall, renderContextUsageResult, renderReminderCancelCall, renderReminderCancelResult, renderReminderListCall, renderReminderListResult, renderReminderToolCall, renderReminderToolResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, type TeammateView, type TeamMessageDetails } from "./render.ts";
+import { renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, type TeammateView, type TeamMessageDetails } from "./render.ts";
 import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -203,52 +203,6 @@ function decodeTeamListCursor(cursor: string): TeamListCursor {
 	return decoded as TeamListCursor;
 }
 
-interface Reminder extends Omit<ReminderRecord, "armedAt" | "wakeAt"> {
-	armedAt: Date;
-	wakeAt: Date;
-	timer?: ReturnType<typeof setTimeout>;
-}
-
-const reminderSlugWords = {
-	adjectives: ["amber", "brisk", "calm", "clever", "dusty", "eager", "fuzzy", "gentle", "golden", "hollow", "jolly", "lively", "mellow", "misty", "nimble", "plucky", "quiet", "rapid", "rusty", "silver", "steady", "sunny", "swift", "witty"],
-	nouns: ["badger", "beacon", "cedar", "comet", "falcon", "fern", "harbor", "heron", "lantern", "maple", "meadow", "otter", "pebble", "pine", "quail", "raven", "river", "robin", "sparrow", "spruce", "thistle", "tulip", "walrus", "willow"],
-} as const;
-
-/** A random two-word label that ties a reminder's wake message to its arming. */
-function reminderSlug(): string {
-	const pick = (words: readonly string[]): string => words[crypto.randomInt(words.length)]!;
-	return `${pick(reminderSlugWords.adjectives)}-${pick(reminderSlugWords.nouns)}`;
-}
-
-/**
- * Formats a moment in the process time zone, with the time zone name the runtime's English locale data provides.
- * @example humanTime(new Date("2026-11-07T08:47:00Z")) // with TZ=Asia/Jerusalem: "Nov 7, 2026, 10:47am GMT+2"
- */
-function humanTime(moment: Date): string {
-	const parts = Object.fromEntries(
-		new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" })
-			.formatToParts(moment)
-			.map((part) => [part.type, part.value]),
-	) as Record<Intl.DateTimeFormatPartTypes, string>;
-	return `${parts.month} ${parts.day}, ${parts.year}, ${parts.hour}:${parts.minute}${parts.dayPeriod.toLowerCase()} ${parts.timeZoneName}`;
-}
-
-/**
- * @example humanDuration(3665) // "1h, 1m and 5s"
- * @example humanDuration(2700) // "45m"
- * @example humanDuration(0) // "0s"
- */
-function humanDuration(totalSeconds: number): string {
-	const units = [
-		[Math.floor(totalSeconds / 3600), "h"],
-		[Math.floor((totalSeconds % 3600) / 60), "m"],
-		[totalSeconds % 60, "s"],
-	] as const;
-	const parts = units.filter(([count]) => count > 0).map(([count, unit]) => `${count}${unit}`);
-	if (parts.length === 0) return "0s";
-	return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
-}
-
 /** @example teamIdentity({ name: "review", id: "session-review" }) // { teamName: "review", teamId: "session-review" } */
 function teamIdentity(team: { name: string; id?: string }): { teamName: string; teamId: string } {
 	return { teamName: team.name, teamId: team.id ?? team.name };
@@ -289,7 +243,7 @@ function teammateRecord(teammate: TeammateState): TeammateRecord {
 
 /** @example lifecycleInstruction(true).includes("idle") // true */
 function lifecycleInstruction(startIdle: boolean): string {
-	const reminderOffer = "Ask the leader whether they want recurring team progress checks and agree on an interval. Suggest 30-60 minutes for multi-hour work or 15 minutes for work of 1 hour or less. With their agreement, call `schedule_reminder` before ending your turn. After each check, arm the next while the team still needs oversight.";
+	const reminderOffer = "Ask the leader whether they want recurring team progress checks and agree on an interval. Suggest 30-60 minutes for multi-hour work or 15 minutes for work of 1 hour or less. With their agreement, call `schedule_wake` before ending your turn. After each check, arm the next while the team still needs oversight.";
 	const nextAction = startIdle
 		? `All teammates are currently idle. Use \`team_send_message\` to start idle teammates, or \`team_resume\` for stopped teammates. After the team starts work: ${reminderOffer}`
 		: `Teammates will message you with milestones or requests for help. Avoid repeated status polling and shell sleeps. Set your status to explain what you expect from them. If you have no independent work, tell your leader and end your turn after arming any scheduled check. ${reminderOffer}`;
@@ -1685,7 +1639,7 @@ function reminderRemovalRefusal({ name, teammateId, sessionFile }: RemovedTeamma
 	const entries = fs.readFileSync(sessionFile, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as SessionEntry);
 	const pending = [...latestReminderRecords(entries, teammateId).values()].filter(({ state }) => state === "pending").length;
 	if (pending === 0) return undefined;
-	return `Teammate "${name}" has ${pending} pending reminder${pending === 1 ? "" : "s"}. Ask it to cancel them with cancel_reminders, resuming it first if it is stopped, then remove it.`;
+	return `Teammate "${name}" has ${pending} pending reminder${pending === 1 ? "" : "s"}. Ask it to cancel them with cancel_wakes, resuming it first if it is stopped, then remove it.`;
 }
 
 function runningRemovalRefusal(team: TeamState, teammate: TeammateState, queued: boolean): string | undefined {
@@ -1831,40 +1785,14 @@ export default function (pi: ExtensionAPI) {
 
 	const parentPiCommand = piCommand(process.argv[1], process.execPath, getPackageDir());
 	const owner = Symbol("pi-simple-team-owner");
-	/** This session's reminders by ID, restored from the session's records on every session start. */
-	const reminders = new Map<string, Reminder>();
-	let reminderCallIds = new Map<string, string>();
-	let liveReminderCalls = new Set<string>();
-	let reminderCount = 0;
-	const reminderClock = new ReminderRedrawClock();
 	let editorRows: EditorRows | undefined;
 	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner));
-	const remindersChanged = (): void => {
-		reminderClock.repaint();
-		editorRows?.setReminders(reminders.values());
-	};
-
-	function recordReminder(reminder: Reminder): void {
-		const { timer: _timer, ...fields } = reminder;
-		pi.appendEntry<ReminderRecord>(reminderType, { ...fields, armedAt: reminder.armedAt.toISOString(), wakeAt: reminder.wakeAt.toISOString() });
-	}
-
-	/** Arms a pending reminder's timer. One that is already due fires at once and says how late it is. */
-	function armReminder(reminder: Reminder): void {
-		const delayMilliseconds = reminder.wakeAt.getTime() - Date.now();
-		reminder.timer = setTimeout(() => {
-			const now = new Date();
-			const lateness = delayMilliseconds < 0 ? ` It is ${humanDuration(Math.round((now.getTime() - reminder.wakeAt.getTime()) / 1000))} late: it was due at ${humanTime(reminder.wakeAt)}.` : "";
-			reminder.state = "delivered";
-			recordReminder(reminder);
-			remindersChanged();
-			pi.sendMessage(
-				{ customType: reminderType, content: `Reminder ${reminder.slug} wake up: it's ${humanTime(now)} now.${lateness}\n\n${reminder.message}`, display: false },
-				{ deliverAs: "followUp", triggerTurn: true },
-			);
-		}, Math.max(0, delayMilliseconds));
-		reminder.timer.unref();
-	}
+	pi.on("session_start", (_event, context) => {
+		if (context.mode !== "tui") return;
+		editorRows ??= new EditorRows(context.ui);
+		workingChanged();
+	});
+	registerReminders(pi, (pending) => editorRows?.setReminders(pending));
 
 	const sessionTeammateRoster = childRuntimeConfig?.participants ?? [];
 
@@ -1913,10 +1841,6 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", async (event) => {
 		editorRows?.stop();
 		editorRows = undefined;
-		for (const reminder of reminders.values()) clearTimeout(reminder.timer);
-		reminders.clear();
-		reminderCallIds.clear();
-		liveReminderCalls.clear();
 		const ownedTeams = [...teams.values()].filter((team) => team.owner === owner);
 		for (const team of ownedTeams) team.stopping = true;
 		// Main's quit or reload keeps its running teammates for its next start. Switching to another session releases them.
@@ -2007,41 +1931,6 @@ export default function (pi: ExtensionAPI) {
 			if (inPanes.length > 0) reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes });
 		}
 		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, { deliverAs: "nextTurn" });
-	});
-
-	pi.on("session_start", (_event, context) => {
-		// Pi's RPC session switches emit session_start twice on one instance, so a restore replaces any earlier one.
-		for (const reminder of reminders.values()) clearTimeout(reminder.timer);
-		reminders.clear();
-		if (context.hasUI) context.ui.setWidget("pi-simple-team-reminder-clock", reminderClock.widget);
-		const sessionId = context.sessionManager?.getSessionId?.();
-		// A forked session copies its origin's records, which stay that session's reminders.
-		const entries = context.sessionManager?.getEntries?.() ?? [];
-		const records = latestReminderRecords(entries, sessionId);
-		reminderCallIds = reminderIdsByCall(entries, sessionId);
-		liveReminderCalls = recentReminderCalls(context.sessionManager?.getBranch?.() ?? []);
-		reminderCount = records.size;
-		for (const record of records.values()) {
-			const reminder: Reminder = { ...record, armedAt: new Date(record.armedAt), wakeAt: new Date(record.wakeAt) };
-			reminders.set(reminder.id, reminder);
-			if (reminder.state === "pending") armReminder(reminder);
-		}
-		if (context.mode === "tui") {
-			editorRows ??= new EditorRows(context.ui);
-			editorRows.setReminders(reminders.values());
-			workingChanged();
-		}
-	});
-
-	pi.on("session_tree", (_event, context) => {
-		liveReminderCalls = recentReminderCalls(context.sessionManager.getBranch());
-		reminderClock.repaint();
-	});
-
-	pi.on("tool_result", (event) => {
-		if (event.toolName !== "schedule_reminder" || event.parentToolCallId || event.isError) return;
-		liveReminderCalls.add(event.toolCallId);
-		if (liveReminderCalls.size > MAX_LIVE_REMINDER_ROWS) liveReminderCalls.delete(liveReminderCalls.values().next().value!);
 	});
 
 	pi.on("session_start", (_event, context) => {
@@ -2162,105 +2051,6 @@ export default function (pi: ExtensionAPI) {
 			}),
 		);
 	});
-
-	pi.registerTool(
-		defineTool({
-			name: "schedule_reminder",
-			label: "Schedule Reminder",
-			description: "Set a one-shot reminder for yourself. If work needs a later check, arm it before ending your turn. For periodic checks, arm the next after each check.",
-			renderShell: "self",
-			renderCall: (args, theme, context) => renderReminderToolCall(args, theme, context),
-			renderResult: (result, options, theme, context) => renderReminderToolResult(result, options, theme, context, reminderClock, () => {
-				const id = reminderCallIds.get(context.toolCallId);
-				return id ? reminders.get(id)?.state ?? "gone" : "gone";
-			}, () => liveReminderCalls.has(context.toolCallId)),
-			parameters: Type.Object({
-				delayMinutes: Type.Number({ exclusiveMinimum: 0, maximum: 35_791, description: "Minutes until the reminder" }),
-				message: Type.String({ minLength: 1, description: "Custom message that wakes you" }),
-			}, { additionalProperties: false }),
-			async execute(toolCallId, params, _signal, _onUpdate, context) {
-				const delayMilliseconds = params.delayMinutes * 60_000;
-				const delaySeconds = Math.round(delayMilliseconds / 1000);
-				const armedAt = new Date();
-				const wakeAt = new Date(armedAt.getTime() + delayMilliseconds);
-				const pendingSlugs = new Set([...reminders.values()].filter((reminder) => reminder.state === "pending").map((reminder) => reminder.slug));
-				let slug = reminderSlug();
-				while (pendingSlugs.has(slug)) slug = reminderSlug();
-				const reminder: Reminder = { sessionId: context.sessionManager.getSessionId(), id: `reminder-${++reminderCount}`, slug, message: params.message, armedAt, wakeAt, state: "pending" };
-				reminders.set(reminder.id, reminder);
-				reminderCallIds.set(toolCallId, reminder.id);
-				recordReminder(reminder);
-				armReminder(reminder);
-				editorRows?.setReminders(reminders.values());
-				return {
-					content: [{ type: "text" as const, text: `Armed reminder ${slug}: It's ${humanTime(armedAt)} now. Reminder set in ${delaySeconds} seconds (${humanDuration(delaySeconds)}) for ${humanTime(wakeAt)}.` }],
-					details: { scheduledAt: wakeAt.toISOString(), message: params.message, slug },
-				};
-			},
-		}),
-	);
-
-	pi.registerTool(
-		defineTool({
-			name: "list_reminders",
-			label: "List Reminders",
-			renderShell: "self",
-			renderCall: (_args, theme, context) => renderReminderListCall(theme, context),
-			renderResult: (result, options, theme, context) => renderReminderListResult(result, options, theme, context),
-			description: "List your pending reminders in this session: ID, slug, and when each was armed and wakes, in absolute and relative time. Delivered and cancelled reminders are left out.",
-			parameters: Type.Object({}, { additionalProperties: false }),
-			async execute() {
-				const now = Date.now();
-				const pending = [...reminders.values()].filter((reminder) => reminder.state === "pending").sort((first, second) => first.wakeAt.getTime() - second.wakeAt.getTime());
-				return toolResult({
-					now: humanTime(new Date(now)),
-					reminders: pending.map((reminder) => ({
-						id: reminder.id, slug: reminder.slug,
-						armedAt: `${humanTime(reminder.armedAt)} (${humanDuration(Math.round((now - reminder.armedAt.getTime()) / 1000))} ago)`,
-						wakeAt: `${humanTime(reminder.wakeAt)} (in ${humanDuration(Math.max(0, Math.round((reminder.wakeAt.getTime() - now) / 1000)))})`,
-					})),
-				});
-			},
-		}),
-	);
-
-	pi.registerTool(
-		defineTool({
-			name: "cancel_reminders",
-			label: "Cancel Reminders",
-			renderShell: "self",
-			renderCall: (args, theme, context) => renderReminderCancelCall(args, theme, context),
-			renderResult: (result, options, theme, context) => renderReminderCancelResult(result, options, theme, context),
-			description: "Cancel your pending reminders in this session, by ID or slug, or all of them with all: true. Each result says cancelled, delivered or unknown; a cancelled one returns its message and wake time, so you can set it again with schedule_reminder.",
-			parameters: Type.Object({
-				reminders: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reminder IDs or slugs to cancel" })),
-				all: Type.Optional(Type.Boolean({ description: "Cancel every pending reminder. Leaving out reminders without all: true cancels nothing." })),
-			}, { additionalProperties: false }),
-			async execute(_toolCallId, params) {
-				if (params.reminders && params.all) throw new Error("Pass either reminders or all: true to cancel_reminders, not both. Nothing was cancelled.");
-				if (!params.reminders && params.all !== true) throw new Error("Pass the reminder IDs or slugs to cancel, or all: true to cancel every pending reminder. Nothing was cancelled.");
-				let changed = false;
-				const cancel = (reminder: Reminder): JsonRecord => {
-					if (reminder.state === "pending") {
-						clearTimeout(reminder.timer);
-						reminder.state = "cancelled";
-						recordReminder(reminder);
-						changed = true;
-					}
-					return { id: reminder.id, slug: reminder.slug, result: reminder.state, ...(reminder.state === "cancelled" ? { message: reminder.message, wakeAt: humanTime(reminder.wakeAt) } : {}) };
-				};
-				const results = params.reminders
-					? params.reminders.map((identifier) => {
-						const matches = [...reminders.values()].filter((reminder) => reminder.id === identifier || reminder.slug === identifier);
-						const reminder = matches.find((candidate) => candidate.state === "pending") ?? matches.at(-1);
-						return reminder ? { reminder: identifier, ...cancel(reminder) } : { reminder: identifier, result: "unknown" };
-					})
-					: [...reminders.values()].filter((reminder) => reminder.state === "pending").map(cancel);
-				if (changed) remindersChanged();
-				return toolResult({ results });
-			},
-		}),
-	);
 
 	pi.registerTool(
 		defineTool({
