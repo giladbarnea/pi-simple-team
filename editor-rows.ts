@@ -11,22 +11,22 @@ const pulseInterval = 320;
 const pulseWidth = 5;
 const separator = " · ";
 
-/** The leading names that fit, the last possibly truncated, and the muted tail after them. */
+/** The leading names that fit, the last possibly truncated, and the muted `+N` tail for the rest, empty when all fit. */
 type WorkingFit = { names: string[]; tail: string };
 
-/** @example fittingWorkers(["reviewer", "fixer"], 24) // { names: ["reviewer", "fixer"], tail: " working" } */
+/** @example fittingWorkers(["reviewer", "fixer", "docs"], 16) // { names: ["reviewer"], tail: " · +2" } */
 function fittingWorkers(names: readonly string[], width: number): WorkingFit | undefined {
-	if (visibleWidth(`${names.join(separator)} working`) <= width) return { names: [...names], tail: " working" };
+	if (visibleWidth(names.join(separator)) <= width) return { names: [...names], tail: "" };
 	let best: WorkingFit | undefined;
 	for (const [index, name] of names.entries()) {
 		const shown = names.slice(0, index + 1);
-		const tail = `${separator}+${names.length - index - 1} working`;
+		const tail = `${separator}+${names.length - index - 1}`;
 		if (visibleWidth(shown.join(separator) + tail) <= width) {
 			best = { names: shown, tail };
 			continue;
 		}
 		if (index !== 0) return best;
-		const nameTail = names.length === 1 ? " working" : tail;
+		const nameTail = names.length === 1 ? "" : tail;
 		const nameWidth = width - visibleWidth(nameTail);
 		return nameWidth >= 4 ? { names: [truncateToWidth(name, nameWidth, "…")], tail: nameTail } : undefined;
 	}
@@ -134,7 +134,7 @@ export class EditorRows implements Component {
 			const fit = this.workingLayout.fit;
 			const names = fit?.names.map((name, index) => toneOf(this.theme, this.workers[index]!.hue, "muted", name)).join(this.theme.fg("muted", separator));
 			lines.push(fit
-				? ` ${this.theme.fg("accent", this.workingPulse)} ${names}${this.theme.fg("muted", fit.tail)}`
+				? ` ${this.theme.fg("accent", this.workingPulse)} ${names}${fit.tail && this.theme.fg("muted", fit.tail)}`
 				: this.theme.fg("muted", truncateToWidth(`${this.workers.length} working`, width)));
 		}
 		if (this.countdown) {

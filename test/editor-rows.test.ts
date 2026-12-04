@@ -46,7 +46,7 @@ function workingRow(width: number, working = workers, theme = taggingTheme): str
 
 describe("the editor's working row (issue 80)", () => {
 	test("colors each name in its roster hue, with muted separators and label", () => {
-		expect(workingRow(120)).toBe(" «accent:●••» «mdCode:reviewer»«muted: · »«customMessageLabel:fixer»«muted: · »«mdHeading:integration-tester-with-a-long-name»«muted: working»");
+		expect(workingRow(120)).toBe(" «accent:●••» «mdCode:reviewer»«muted: · »«customMessageLabel:fixer»«muted: · »«mdHeading:integration-tester-with-a-long-name»");
 	});
 
 	test("keeps the muted label's lightness, within 0.01 OKLab L, in a theme whose hues are lighter", () => {
@@ -64,16 +64,16 @@ describe("the editor's working row (issue 80)", () => {
 
 	test("uses the plain hue token in a 256-color terminal", () => {
 		const theme = { ...taggingTheme, getFgAnsi: ansi, getColorMode: () => "256color" } as unknown as Theme;
-		expect(workingRow(120, workers.slice(0, 1), theme)).toBe(" «accent:●••» «mdCode:reviewer»«muted: working»");
+		expect(workingRow(120, workers.slice(0, 1), theme)).toBe(" «accent:●••» «mdCode:reviewer»");
 	});
 
-	test("collapses to +N with hued names that fit", () => {
-		expect(workingRow(40)).toBe(" «accent:●••» «mdCode:reviewer»«muted: · »«customMessageLabel:fixer»«muted: · +1 working»");
-		expect(workingRow(30)).toBe(" «accent:●••» «mdCode:reviewer»«muted: · +2 working»");
+	test("collapses to +N with hued names that fit, without the word working", () => {
+		expect(workingRow(30)).toBe(" «accent:●••» «mdCode:reviewer»«muted: · »«customMessageLabel:fixer»«muted: · +1»");
+		expect(workingRow(25)).toBe(" «accent:●••» «mdCode:reviewer»«muted: · +2»");
 	});
 
-	test("truncates a single long name inside its hue", () => {
-		expect(workingRow(30, workers.slice(2))).toMatch(/^ «accent:●••» «mdHeading:integration-test[^»]*…[^»]*»«muted: working»$/);
+	test("truncates a single long name inside its hue, using the width the word working freed", () => {
+		expect(workingRow(30, workers.slice(2))).toBe(" «accent:●••» «mdHeading:integration-tester-with-\x1b[0m…\x1b[0m»");
 	});
 
 	test("falls back to a muted count when no name fits", () => {
