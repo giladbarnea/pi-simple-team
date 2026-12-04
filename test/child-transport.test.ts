@@ -88,7 +88,8 @@ function editorPane() {
 	const widgets = new Map<string, Component>();
 	let redraws = 0;
 	const tui = { requestRender: () => { redraws += 1; } } as unknown as TUI;
-	const theme = { fg: (color: string, text: string) => color === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	const colors: Record<string, number> = { accent: 36, mdCode: 35, customMessageLabel: 33 };
+	const theme = { fg: (color: string, text: string) => colors[color] ? `\x1b[${colors[color]}m${text}\x1b[39m` : text };
 	return {
 		get redraws() { return redraws; },
 		lines: (width = 100, styled = false) => [...widgets.values()].flatMap((widget) => widget.render(width)).map((line) => styled ? line : stripVTControlCharacters(line)),
@@ -519,13 +520,15 @@ test("editor rows: pulse for direct teammates in team/roster order, collapse, th
 		assert.deepEqual(pane.lines(), [], "Idle teammates, main's status, and foreign work do not qualify");
 
 		await host.execute("team_send_message", { targets: ["frontend", "backend"], message: "Do the work" });
-		const twoTeams = /reviewer \(backend\) · fixer · reviewer \(frontend\) working$/;
+		const twoTeams = /reviewer \(backend\) · fixer · reviewer \(frontend\)$/;
 		const initial = pane.lines()[0] ?? "";
 		assert.match(initial, twoTeams, "Queued work follows team then roster order, not delivery order, and duplicate names name their team");
+		assert.match(pane.lines(100, true)[0]!, /\x1b\[35mreviewer \(backend\)\x1b\[39m · \x1b\[33mfixer\x1b\[39m · \x1b\[35mreviewer \(frontend\)\x1b\[39m$/, "Each name has its session roster hue (issue 80)");
 		await waitFor(() => pane.lines()[0] !== initial);
 		assert.match(pane.lines()[0]!, twoTeams, "Only the pulse changes, not the names");
-		assert.match(pane.lines(37)[0]!, /reviewer \(backend\) · \+2 working$/);
-		assert.match(pane.lines(23)[0]!, /rev.+… · \+2 working$/);
+		assert.match(pane.lines(37)[0]!, /reviewer \(backend\) · fixer · \+1$/);
+		assert.match(pane.lines(28)[0]!, /reviewer \(backend\) · \+2$/);
+		assert.match(pane.lines(23)[0]!, /rev.+… · \+2$/);
 		assert.match(pane.lines(10)[0]!, /^\s*3 working$/);
 		for (let width = 1; width < 60; width++) {
 			const lines = pane.lines(width);
@@ -577,8 +580,9 @@ test("the /team header shares actual activity and the editor pulse without a sec
 			assert.ok(line, "The team metadata belongs in the open dashboard's header.");
 			return line;
 		};
+		const workingNames = (): string[] => pane.lines(100).join("").replace(/^\s*[●•]{3}\s*/, "").split(" · ");
 		const checkActivity = (count: number, state: string): void => {
-			assert.match(pane.lines(10).join(""), new RegExp(`^${count} working$`), `Editor count: ${state}`);
+			assert.equal(workingNames().length, count, `Editor names: ${state}`);
 			const editorFrame = pane.lines(100, true).join("").match(pulse)?.[1];
 			assert.ok(editorFrame, `Expected an accented editor pulse: ${state}`);
 			const text = header();
@@ -608,7 +612,7 @@ test("the /team header shares actual activity and the editor pulse without a sec
 		const running = readyRecord(fake.eventsPath, "running");
 		assert.ok(running, "Find the fixture-owned worker process before stopping it.");
 		process.kill(Number(running.pid), "SIGKILL");
-		await waitFor(() => pane.lines(10).join("") === "1 working");
+		await waitFor(() => workingNames().length === 1);
 		checkActivity(1, "a stopped worker no longer counts, but the pending delivery still does");
 		gate.release();
 		await waitForAsync(async () => (await teamLogRows(host, "header-count")).some((entry) => entry.teammate === "queued" && entry.kind === "agent_start"), 2000);
@@ -676,7 +680,7 @@ test.each(["standalone Pi Wake first", "Simple Team first"])("with %s, the edito
 		await host.execute("team_send_message", { targets: ["reviewer"], message: "Do the work" });
 		await waitFor(() => pane.lines().length === 2);
 		const checkActivity = (state: string): string => {
-			assert.match(pane.lines()[0]!, /reviewer working$/, `Working names above the wake: ${state}`);
+			assert.match(pane.lines()[0]!, /[●•]{3} reviewer$/, `Working names above the wake: ${state}`);
 			assert.match(pane.lines()[1]!, wakeRow, `The wake stays closest to the editor: ${state}`);
 			const editorFrame = pane.lines(100, true)[0]!.match(pulse)?.[1];
 			assert.ok(editorFrame, `Expected an accented editor pulse: ${state}`);

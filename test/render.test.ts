@@ -13,7 +13,7 @@ import {
 	TeamLines,
 	actorHueToken,
 	allTeamsStatusLines,
-	formatCharCount,
+	formatWordCount,
 	renderTeamMessage,
 	renderTeamToolCall,
 	renderTeamToolResult,
@@ -83,11 +83,12 @@ function logEntry(overrides: Partial<TeamLogEntry>): TeamLogEntry {
 	};
 }
 
-describe("formatCharCount", () => {
-	test("formats small, thousands, and ten-thousands counts", () => {
-		expect(formatCharCount(4)).toBe("4 chars");
-		expect(formatCharCount(4463)).toBe("4.5k chars");
-		expect(formatCharCount(45210)).toBe("45k chars");
+describe("formatWordCount", () => {
+	test("counts non-empty runs of non-whitespace, in the shape of the former char count", () => {
+		expect(formatWordCount("done")).toBe("1 word");
+		expect(formatWordCount("  four\twords,\n\nall   here ")).toBe("4 words");
+		expect(formatWordCount("w ".repeat(4463))).toBe("4.5k words");
+		expect(formatWordCount("w ".repeat(45210))).toBe("45k words");
 	});
 });
 
@@ -516,8 +517,14 @@ describe("teamSendLines", () => {
 	test("renders arrow, recipients, and size in the header", () => {
 		const lines = teamSendLines(identityTheme, { targets: ["implementer", "reviewer"], message, interrupt: false, expanded: false }).map(teamLineText);
 		expect(lines[0]).toContain(`${g.arrow} implementer, reviewer`);
-		expect(lines[0]).toContain(`${message.length} chars`);
+		expect(lines[0]).toEndWith(`${g.dot}10 words`);
+		expect(lines[0]).not.toContain("chars");
 		expect(lines[0]).not.toContain("interrupt");
+	});
+
+	test("the pending call shows the word count too", () => {
+		const call = renderTeamToolCall("team_send_message", { targets: ["reviewer"], message }, identityTheme, { executionStarted: true, isPartial: true });
+		expect(stripAnsi(call.render(200).join("\n"))).toContain(`Team Send ${g.arrow} reviewer${g.dot}10 words`);
 	});
 
 	test("shows the interrupt stat only when set", () => {
@@ -556,20 +563,20 @@ describe("context use of the agents a tool involves (issue 16)", () => {
 	const scout = { name: "scout", contextPercent: 16 };
 	const sendResult = (agentContext: object[], width: number, theme = identityTheme) => renderTeamToolResult(
 		"team_send_message", { details: { published: true, agentContext } }, { expanded: false }, theme,
-		{ args: { targets: ["builder"], message: "x".repeat(654) } }, identityMarkdownTheme,
+		{ args: { targets: ["builder"], message: "word ".repeat(654) } }, identityMarkdownTheme,
 	).render(width)[0]!;
 
-	test("Team Send shows the receiver's context use before the character count", () => {
-		expect(stripAnsi(sendResult([builder], 200))).toEndWith(`Team Send ${g.arrow} builder ▆72% context${g.dot}654 chars`);
+	test("Team Send shows the receiver's context use before the word count", () => {
+		expect(stripAnsi(sendResult([builder], 200))).toEndWith(`Team Send ${g.arrow} builder ▆72% context${g.dot}654 words`);
 	});
 
 	test("each recipient's reading sits by its name, and one without a reading shows its name alone", () => {
-		expect(stripAnsi(sendResult([builder, scout, { name: "fresh" }], 200))).toEndWith(`Team Send ${g.arrow} builder ▆72% context, scout ▂16% context, fresh${g.dot}654 chars`);
+		expect(stripAnsi(sendResult([builder, scout, { name: "fresh" }], 200))).toEndWith(`Team Send ${g.arrow} builder ▆72% context, scout ▂16% context, fresh${g.dot}654 words`);
 	});
 
-	test("at narrower widths the character count gives way before the context reading", () => {
+	test("at narrower widths the word count gives way before the context reading", () => {
 		const atWidth = (width: number) => stripAnsi(sendResult([builder], width));
-		expect(atWidth(50)).toEndWith(`Team Send ${g.arrow} builder ▆72% context${g.dot}654 chars`);
+		expect(atWidth(50)).toEndWith(`Team Send ${g.arrow} builder ▆72% context${g.dot}654 words`);
 		expect(atWidth(40)).toEndWith(`Team Send ${g.arrow} builder ▆72% context${g.dot}65${g.ellipsis}`);
 		expect(atWidth(36)).toEndWith(`Team Send ${g.arrow} builder ▆72% context ${g.ellipsis}`);
 		expect(atWidth(24)).toEndWith(`Team Send ${g.arrow} builder ▆${g.ellipsis}`);
@@ -577,16 +584,16 @@ describe("context use of the agents a tool involves (issue 16)", () => {
 	});
 
 	test("the reading has the context heat color and a quiet label, as in teammate rows", () => {
-		expect(sendResult([builder], 200, taggingTheme)).toContain("«text:builder» «warning:▆72%»«muted: context»«dim: · »«muted:654 chars»");
+		expect(sendResult([builder], 200, taggingTheme)).toContain("«text:builder» «warning:▆72%»«muted: context»«dim: · »«muted:654 words»");
 	});
 
 	test("the pending call and older results without readings still name the targets", () => {
-		expect(stripAnsi(renderTeamToolResult("team_send_message", { details: { published: true } }, { expanded: false }, identityTheme, { args: { targets: ["builder"], message: "hi" } }, identityMarkdownTheme).render(200)[0]!)).toEndWith(`Team Send ${g.arrow} builder${g.dot}2 chars`);
+		expect(stripAnsi(renderTeamToolResult("team_send_message", { details: { published: true } }, { expanded: false }, identityTheme, { args: { targets: ["builder"], message: "hi" } }, identityMarkdownTheme).render(200)[0]!)).toEndWith(`Team Send ${g.arrow} builder${g.dot}1 word`);
 	});
 
 	test("Team Send without a Markdown theme shows the same header", () => {
 		const lines = teamSendLines(identityTheme, { targets: ["builder"], agentContext: [builder], message: "hi", interrupt: false, expanded: false }).map(teamLineText);
-		expect(stripAnsi(lines[0]!)).toEndWith(`Team Send ${g.arrow} builder ▆72% context${g.dot}2 chars`);
+		expect(stripAnsi(lines[0]!)).toEndWith(`Team Send ${g.arrow} builder ▆72% context${g.dot}1 word`);
 	});
 
 	test("Team Shutdown shows each stopped teammate's last context use", () => {
@@ -942,21 +949,23 @@ describe("teamMessageLines", () => {
 		expect(lines[0]).toContain(g.diamond);
 		expect(lines[0]).toContain(`reviewer ${g.arrow} main`);
 		expect(lines[0]).toContain("demo-team");
-		expect(lines[0]).toContain("12m ago");
+		expect(lines[0]).toEndWith(`demo-team${g.dot}7 words`);
+		expect(lines[0]).not.toContain("ago");
 		expect(lines).toHaveLength(4);
 		expect(lines[1]).toContain(g.codeBar);
 		expect(lines[1]).toContain("Checkpoint verified.");
 		expect(lines[3]).toContain("Waiting for the final gate.");
 	});
 
-	test("renders an ISO sentAt as relative time", () => {
+	test("shows the message's word count instead of its sent time (issue 82)", () => {
 		const lines = teamMessageLines(identityTheme, {
 			team: "demo-team",
 			from: "reviewer",
-			sentAt: new Date(Date.now() - 5.5 * 60_000).toISOString(),
+			sentAt: new Date().toISOString(),
 			message: "hi",
 		}).map(teamLineText);
-		expect(lines[0]).toContain("5m ago");
+		expect(lines[0]).toEndWith(`demo-team${g.dot}1 word`);
+		expect(lines[0]).not.toContain("just now");
 	});
 });
 
@@ -969,6 +978,13 @@ describe("renderTeamMessage", () => {
 	test("returns a component for well-formed details", () => {
 		const component = renderTeamMessage({ details: { team: "demo", from: "reviewer", sentAt: "July 16, 22:49:46", message: "hi" } }, { expanded: false }, identityTheme);
 		expect(component?.render(80)[0]).toContain("reviewer");
+	});
+
+	test("the chat header shows the word count, not the sent time (issue 82)", () => {
+		const details = { team: "demo", from: "reviewer", sentAt: new Date().toISOString(), message: "Checkpoint verified.\n\nWaiting for **the** final gate." };
+		const header = renderTeamMessage({ details }, { expanded: false }, taggingTheme, identityMarkdownTheme)!.render(120)[0]!;
+		expect(header).toContain(`«dim:${g.dot}demo${g.dot}7 words»`);
+		expect(header).not.toContain("just now");
 	});
 
 	test("colors the sender from the session roster", () => {

@@ -588,6 +588,22 @@ describe("/team", () => {
 		}
 	});
 
+	test("message headers keep the sent time, not the chat's word count (issue 82)", async () => {
+		const host = new TeamCommandHost();
+		const timestamp = new Date(Date.now() - 12.5 * 60_000).toISOString();
+		const snapshot = liveSnapshot([logEntry({ sequence: 1, kind: "send", timestamp, details: { from: "reviewer", to: "main", message: "three short words" } })]);
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				const header = component.render(100).map((line) => stripVTControlCharacters(line)).find((line) => line.includes(`reviewer ${glyphs().arrow} main`)) ?? "";
+				assert.match(header, new RegExp(`live-team-command-test${glyphs().dot}12m ago`));
+				assert.doesNotMatch(header, /words?\b/);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
 	test("renders only retained message fragments as Markdown (issue 76)", async () => {
 		const host = new TeamCommandHost(40, undefined, boldTheme);
 		const omission = "hidden".repeat(100);

@@ -3,6 +3,7 @@ import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import type { PendingReminder } from "@giladbarnea/pi-wake";
 import { nextElapsedChange, relativeReminderDue, reminderDueLabels, reminderTimeToken } from "@giladbarnea/pi-wake/presentation";
+import { toneOf } from "./render-support/heat.ts";
 
 const widgetKey = "pi-simple-team-editor-rows";
 const pulseFrames = ["●••", "•●•", "••●"] as const;
@@ -10,22 +11,24 @@ const pulseInterval = 320;
 const pulseWidth = 5;
 const separator = " · ";
 
-/** @example fittingWorkers(["reviewer", "fixer"], 24) // "reviewer · fixer working" */
-function fittingWorkers(names: readonly string[], width: number): string | undefined {
-	const full = `${names.join(separator)} working`;
-	if (visibleWidth(full) <= width) return full;
-	let prefix = "";
-	let best: string | undefined;
+/** The leading names that fit, the last possibly truncated, and the muted `+N` tail for the rest, empty when all fit. */
+type WorkingFit = { names: string[]; tail: string };
+
+/** @example fittingWorkers(["reviewer", "fixer", "docs"], 16) // { names: ["reviewer"], tail: " · +2" } */
+function fittingWorkers(names: readonly string[], width: number): WorkingFit | undefined {
+	if (visibleWidth(names.join(separator)) <= width) return { names: [...names], tail: "" };
+	let best: WorkingFit | undefined;
 	for (const [index, name] of names.entries()) {
-		prefix = prefix ? `${prefix}${separator}${name}` : name;
-		const tail = `${separator}+${names.length - index - 1} working`;
-		if (visibleWidth(prefix + tail) <= width) {
-			best = prefix + tail;
+		const shown = names.slice(0, index + 1);
+		const tail = `${separator}+${names.length - index - 1}`;
+		if (visibleWidth(shown.join(separator) + tail) <= width) {
+			best = { names: shown, tail };
 			continue;
 		}
 		if (index !== 0) return best;
-		const nameWidth = width - visibleWidth(names.length === 1 ? " working" : tail);
-		return nameWidth >= 4 ? truncateToWidth(name, nameWidth, "…") + (names.length === 1 ? " working" : tail) : undefined;
+		const nameTail = names.length === 1 ? "" : tail;
+		const nameWidth = width - visibleWidth(nameTail);
+		return nameWidth >= 4 ? { names: [truncateToWidth(name, nameWidth, "…")], tail: nameTail } : undefined;
 	}
 	return best;
 }
@@ -42,8 +45,8 @@ export class EditorRows implements Component {
 	private reminder?: { slug: string; dueAt: number; labels: ReturnType<typeof reminderDueLabels>; additional: number };
 	private reminderTimer?: ReturnType<typeof setTimeout>;
 	private countdown?: { slug: string; relative: string; due: string; additional: number };
-	private workers: string[] = [];
-	private workingLayout?: { width: number; names: string | undefined };
+	private workers: { label: string; hue: string }[] = [];
+	private workingLayout?: { width: number; fit: WorkingFit | undefined };
 	private pulse = 0;
 	private pulseTimer?: ReturnType<typeof setInterval>;
 
@@ -53,20 +56,21 @@ export class EditorRows implements Component {
 		return pulseFrames[this.pulse]!;
 	}
 
-	setWorkers(workers: readonly { team: string; name: string }[]): void {
+	/** `hue` is the worker's roster hue token. Its name shows in that hue at the muted label's luminance. */
+	setWorkers(workers: readonly { team: string; name: string; hue: string }[]): void {
 		const counts = new Map<string, number>();
 		for (const { name } of workers) counts.set(name, (counts.get(name) ?? 0) + 1);
-		const names = workers.map(({ team, name }) => counts.get(name)! > 1 ? `${displayName(name)} (${displayName(team)})` : displayName(name));
-		if (names.length === this.workers.length && names.every((name, index) => name === this.workers[index])) return;
-		this.workers = names;
+		const labeled = workers.map(({ team, name, hue }) => ({ label: counts.get(name)! > 1 ? `${displayName(name)} (${displayName(team)})` : displayName(name), hue }));
+		if (labeled.length === this.workers.length && labeled.every((worker, index) => worker.label === this.workers[index]!.label && worker.hue === this.workers[index]!.hue)) return;
+		this.workers = labeled;
 		this.workingLayout = undefined;
-		if (names.length === 0) {
+		if (labeled.length === 0) {
 			clearInterval(this.pulseTimer);
 			this.pulseTimer = undefined;
 			this.pulse = 0;
 		} else if (!this.pulseTimer) {
 			this.pulseTimer = setInterval(() => {
-				if (!this.workingLayout?.names) return;
+				if (!this.workingLayout?.fit) return;
 				this.pulse = (this.pulse + 1) % pulseFrames.length;
 				this.refresh();
 			}, pulseInterval);
@@ -126,10 +130,11 @@ export class EditorRows implements Component {
 		if (this.rendered?.width === width) return this.rendered.lines;
 		const lines: string[] = [];
 		if (this.workers.length > 0) {
-			if (this.workingLayout?.width !== width) this.workingLayout = { width, names: fittingWorkers(this.workers, width - pulseWidth) };
-			const names = this.workingLayout.names;
-			lines.push(names
-				? ` ${this.theme.fg("accent", this.workingPulse)} ${this.theme.fg("muted", names)}`
+			if (this.workingLayout?.width !== width) this.workingLayout = { width, fit: fittingWorkers(this.workers.map(({ label }) => label), width - pulseWidth) };
+			const fit = this.workingLayout.fit;
+			const names = fit?.names.map((name, index) => toneOf(this.theme, this.workers[index]!.hue, "muted", name)).join(this.theme.fg("muted", separator));
+			lines.push(fit
+				? ` ${this.theme.fg("accent", this.workingPulse)} ${names}${fit.tail && this.theme.fg("muted", fit.tail)}`
 				: this.theme.fg("muted", truncateToWidth(`${this.workers.length} working`, width)));
 		}
 		if (this.countdown) {
