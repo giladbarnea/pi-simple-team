@@ -7,7 +7,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, type SessionEntry, SessionManager, type ThemeColor } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { EditorRows } from "./editor-rows.ts";
 import { useModelNames } from "./model-names.ts";
@@ -36,7 +36,7 @@ import {
 	type TeamManifestMember,
 } from "./team-registry.ts";
 import { appendTeamLog, filterTeamLog, normalizeChildEvent, pageTeamLog, preview, renderTeamLogPage, type TeamLogEntry } from "./teamlog.ts";
-import { renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, type TeammateView, type TeamMessageDetails } from "./render.ts";
+import { actorHueToken, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, type TeammateView, type TeamMessageDetails } from "./render.ts";
 import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -1785,16 +1785,15 @@ export default function (pi: ExtensionAPI) {
 
 	const parentPiCommand = piCommand(process.argv[1], process.execPath, getPackageDir());
 	const owner = Symbol("pi-simple-team-owner");
+	const sessionTeammateRoster = childRuntimeConfig?.participants ?? [];
 	let editorRows: EditorRows | undefined;
-	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner));
+	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner).map((worker) => ({ ...worker, hue: actorHueToken(worker.name, sessionTeammateRoster) as ThemeColor })));
 	pi.on("session_start", (_event, context) => {
 		if (context.mode !== "tui") return;
 		editorRows ??= new EditorRows(context.ui);
 		workingChanged();
 	});
 	registerReminders(pi, (pending) => editorRows?.setReminders(pending));
-
-	const sessionTeammateRoster = childRuntimeConfig?.participants ?? [];
 
 	/** Current-project manifests that team_resume can select: all for main, only its own for a managing teammate. */
 	function resumableTeamManifests(context: ExtensionContext, toolName: string): TeamManifest[] {

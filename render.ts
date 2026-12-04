@@ -183,12 +183,14 @@ function errorLines(theme: ThemeLike, body: string, errorText: string): string[]
 }
 
 /**
- * formatCharCount(4) === "4 chars"; formatCharCount(4463) === "4.5k chars"; formatCharCount(45210) === "45k chars"
+ * A word is a non-empty run of non-whitespace.
+ * @example formatWordCount("done") // "1 word"; formatWordCount("a b\nc d") // "4 words"; formatWordCount("w ".repeat(4463)) // "4.5k words"; formatWordCount("w ".repeat(45210)) // "45k words"
  */
-export function formatCharCount(count: number): string {
-	if (count >= 10_000) return `${Math.round(count / 1000)}k chars`;
-	if (count >= 1_000) return `${(count / 1000).toFixed(1)}k chars`;
-	return `${count} chars`;
+export function formatWordCount(text: string): string {
+	const count = text.match(/\S+/g)?.length ?? 0;
+	if (count >= 10_000) return `${Math.round(count / 1000)}k words`;
+	if (count >= 1_000) return `${(count / 1000).toFixed(1)}k words`;
+	return plural(count, "word");
 }
 
 /** One tree entry per teammate: its fact row, then the rows `below` returns under the entry's stem. */
@@ -391,14 +393,14 @@ function agentsWithContext(theme: ThemeLike, agents: AgentContextView[], roster:
 	return agents.map((agent) => agentWithContext(theme, agent, roster)).join(theme.fg("muted", separator));
 }
 
-/** The pending call names the targets as given. A result names each recipient with its context use, which comes before the character count. */
+/** The pending call names the targets as given. A result names each recipient with its context use, which comes before the word count. */
 function sendTarget(theme: ThemeLike, to: string[], roster: string[] = [], agentContext?: AgentContextView[]): string {
 	const recipients = agentContext ? agentsWithContext(theme, agentContext, roster, ", ") : actorList(theme, to, roster, ", ");
 	return `${theme.fg("muted", `${glyphs().arrow} `)}${recipients}`;
 }
 
 function sendStats(theme: ThemeLike, message: string, interrupt: boolean): string[] {
-	return [interrupt ? theme.fg("warning", "interrupt") : "", theme.fg("muted", formatCharCount(message.length))];
+	return [interrupt ? theme.fg("warning", "interrupt") : "", theme.fg("muted", formatWordCount(message))];
 }
 
 /** @example hasInterruption([]) // false */
@@ -754,16 +756,17 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView, codeMode
 }
 
 export function teamMessageLines(theme: ThemeLike, details: TeamMessageDetails, roster: string[] = [], lineLimit = Number.POSITIVE_INFINITY): TeamLine[] {
-	return [teamMessageHeader(theme, details, roster), ...quotedBody(theme, details.message, { lineLimit, barToken: "accent" })];
+	return [teamMessageHeader(theme, details, roster, formatWordCount(details.message)), ...quotedBody(theme, details.message, { lineLimit, barToken: "accent" })];
 }
 
-export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[]): string {
+/** A message's sender, recipient and team, then `trailing`: the chat passes the word count, and the `/team` Messages panel keeps the default sent time. */
+export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[], trailing = relativeTimeText(details.sentAt)): string {
 	const g = glyphs();
 	return [
 		theme.fg("accent", `${g.diamond} `),
 		theme.fg(actorHueToken(details.from, roster), theme.bold(details.from)),
 		theme.fg("muted", ` ${g.arrow} ${details.to ?? "main"}`),
-		theme.fg("dim", `${g.dot}${details.team}${g.dot}${relativeTimeText(details.sentAt)}`),
+		theme.fg("dim", `${g.dot}${details.team}${g.dot}${trailing}`),
 	].join("");
 }
 
@@ -977,7 +980,7 @@ export function renderTeamMessage(message: { details?: unknown }, options: { exp
 	if (!details?.from || !details?.team || typeof details.message !== "string") return undefined;
 	if (markdownTheme) {
 		const bar = `  ${theme.fg("accent", glyphs().codeBar)} `;
-		return new QuotedMarkdownView(teamMessageHeader(theme, details, roster), details.message, bar, markdownTheme, options.expanded, theme);
+		return new QuotedMarkdownView(teamMessageHeader(theme, details, roster, formatWordCount(details.message)), details.message, bar, markdownTheme, options.expanded, theme);
 	}
 	const lineLimit = options.expanded ? Number.POSITIVE_INFINITY : SEND_PREVIEW_LINES;
 	return new TeamLines(teamMessageLines(theme, details, roster, lineLimit), options.expanded ? "wrap" : "clip");

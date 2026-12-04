@@ -88,7 +88,8 @@ function editorPane() {
 	const widgets = new Map<string, Component>();
 	let redraws = 0;
 	const tui = { requestRender: () => { redraws += 1; } } as unknown as TUI;
-	const theme = { fg: (color: string, text: string) => color === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	const colors: Record<string, number> = { accent: 36, mdCode: 35, customMessageLabel: 33 };
+	const theme = { fg: (color: string, text: string) => colors[color] ? `\x1b[${colors[color]}m${text}\x1b[39m` : text };
 	return {
 		get redraws() { return redraws; },
 		lines: (width = 100, styled = false) => [...widgets.values()].flatMap((widget) => widget.render(width)).map((line) => styled ? line : stripVTControlCharacters(line)),
@@ -522,6 +523,7 @@ test("editor rows: pulse for direct teammates in team/roster order, collapse, th
 		const twoTeams = /reviewer \(backend\) · fixer · reviewer \(frontend\) working$/;
 		const initial = pane.lines()[0] ?? "";
 		assert.match(initial, twoTeams, "Queued work follows team then roster order, not delivery order, and duplicate names name their team");
+		assert.match(pane.lines(100, true)[0]!, /\x1b\[35mreviewer \(backend\)\x1b\[39m · \x1b\[33mfixer\x1b\[39m · \x1b\[35mreviewer \(frontend\)\x1b\[39m working$/, "Each name has its session roster hue (issue 80)");
 		await waitFor(() => pane.lines()[0] !== initial);
 		assert.match(pane.lines()[0]!, twoTeams, "Only the pulse changes, not the names");
 		assert.match(pane.lines(37)[0]!, /reviewer \(backend\) · \+2 working$/);
