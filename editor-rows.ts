@@ -1,8 +1,9 @@
 import { stripVTControlCharacters } from "node:util";
-import type { ExtensionUIContext, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
+import type { ExtensionUIContext, Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import type { PendingReminder } from "@giladbarnea/pi-wake";
 import { nextElapsedChange, relativeReminderDue, reminderDueLabels, reminderTimeToken } from "@giladbarnea/pi-wake/presentation";
+import { toneOf } from "./render-support/heat.ts";
 
 const widgetKey = "pi-simple-team-editor-rows";
 const pulseFrames = ["●••", "•●•", "••●"] as const;
@@ -44,7 +45,7 @@ export class EditorRows implements Component {
 	private reminder?: { slug: string; dueAt: number; labels: ReturnType<typeof reminderDueLabels>; additional: number };
 	private reminderTimer?: ReturnType<typeof setTimeout>;
 	private countdown?: { slug: string; relative: string; due: string; additional: number };
-	private workers: { label: string; hue: ThemeColor }[] = [];
+	private workers: { label: string; hue: string }[] = [];
 	private workingLayout?: { width: number; fit: WorkingFit | undefined };
 	private pulse = 0;
 	private pulseTimer?: ReturnType<typeof setInterval>;
@@ -55,8 +56,8 @@ export class EditorRows implements Component {
 		return pulseFrames[this.pulse]!;
 	}
 
-	/** `hue` is the worker's roster hue token. */
-	setWorkers(workers: readonly { team: string; name: string; hue: ThemeColor }[]): void {
+	/** `hue` is the worker's roster hue token. Its name shows in that hue at the muted label's luminance. */
+	setWorkers(workers: readonly { team: string; name: string; hue: string }[]): void {
 		const counts = new Map<string, number>();
 		for (const { name } of workers) counts.set(name, (counts.get(name) ?? 0) + 1);
 		const labeled = workers.map(({ team, name, hue }) => ({ label: counts.get(name)! > 1 ? `${displayName(name)} (${displayName(team)})` : displayName(name), hue }));
@@ -131,7 +132,7 @@ export class EditorRows implements Component {
 		if (this.workers.length > 0) {
 			if (this.workingLayout?.width !== width) this.workingLayout = { width, fit: fittingWorkers(this.workers.map(({ label }) => label), width - pulseWidth) };
 			const fit = this.workingLayout.fit;
-			const names = fit?.names.map((name, index) => this.theme.fg(this.workers[index]!.hue, name)).join(this.theme.fg("muted", separator));
+			const names = fit?.names.map((name, index) => toneOf(this.theme, this.workers[index]!.hue, "muted", name)).join(this.theme.fg("muted", separator));
 			lines.push(fit
 				? ` ${this.theme.fg("accent", this.workingPulse)} ${names}${this.theme.fg("muted", fit.tail)}`
 				: this.theme.fg("muted", truncateToWidth(`${this.workers.length} working`, width)));

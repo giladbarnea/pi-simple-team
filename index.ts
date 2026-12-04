@@ -7,7 +7,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, type SessionEntry, SessionManager, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { EditorRows } from "./editor-rows.ts";
 import { useModelNames } from "./model-names.ts";
@@ -1787,7 +1787,7 @@ export default function (pi: ExtensionAPI) {
 	const owner = Symbol("pi-simple-team-owner");
 	const sessionTeammateRoster = childRuntimeConfig?.participants ?? [];
 	let editorRows: EditorRows | undefined;
-	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner).map((worker) => ({ ...worker, hue: actorHueToken(worker.name, sessionTeammateRoster) as ThemeColor })));
+	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner).map((worker) => ({ ...worker, hue: actorHueToken(worker.name, sessionTeammateRoster) })));
 	pi.on("session_start", (_event, context) => {
 		if (context.mode !== "tui") return;
 		editorRows ??= new EditorRows(context.ui);
