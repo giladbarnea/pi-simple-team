@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { formatContextWindowReport, requireKnownContextUsage } from "./context-window.ts";
 import { formatModelReference } from "./model-preflight.ts";
 import { lastRecordedModelActivity } from "./resume-message.ts";
-import { renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult } from "./render.ts";
+import { clickToggledTeamMessages, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult } from "./render.ts";
 import { targetDescription, interruptDescription } from "./team-selection.ts";
 import { childToolNames } from "./teammate.ts";
 
@@ -384,7 +384,7 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 	const parentTeamView = (args: { gerund?: string; phrase?: string }): JsonRecord => ({ ...args, team: config.teamName });
 	/** A message to main renders as a Team Send addressed to main. */
 	const mainSendView = (args: { message: string }): JsonRecord => ({ targets: ["main"], message: args.message });
-	pi.registerMessageRenderer(teamMessageType, (message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), config.participants));
+	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), config.participants)));
 	startChildRuntime(pi, config);
 
 	pi.registerTool(

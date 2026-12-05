@@ -30,7 +30,7 @@ async function waitFor(check: () => Promise<boolean>, label: string): Promise<vo
 async function startTeam(scenario: Scenario, startIdle = false, options: { automaticStart?: boolean; parentSessionFile?: string; commonPrompt?: string; teammatePrompt?: string; teammate?: JsonRecord } = {}) {
 	assert.deepEqual(Object.keys(process.env).filter((name) => name.startsWith("PI_SIMPLE_TEAM_") && name !== "PI_SIMPLE_TEAM_TEST_REAL_PI"), [], "Run settlement tests without live team routing or credentials.");
 	const executable = Bun.which("pi");
-	assert.ok(executable, "The real-Pi check requires Pi 1.1.0 or newer on PATH.");
+	assert.ok(executable, "The real-Pi check requires Pi 1.7.0 or newer on PATH.");
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-settlement-"));
 	const agentDirectory = path.join(directory, "agent");
 	fs.mkdirSync(agentDirectory);

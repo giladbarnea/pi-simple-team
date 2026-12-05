@@ -1,4 +1,4 @@
-import { Markdown, type MarkdownTheme, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { type Component, Container, Markdown, type MarkdownTheme, MouseRegion, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 import { padVisible, stableRenderWidth, visibleLength } from "./render-support/ansi.ts";
 import { glyphs } from "./render-support/glyphs.ts";
@@ -984,4 +984,40 @@ export function renderTeamMessage(message: { details?: unknown }, options: { exp
 	}
 	const lineLimit = options.expanded ? Number.POSITIVE_INFINITY : SEND_PREVIEW_LINES;
 	return new TeamLines(teamMessageLines(theme, details, roster, lineLimit), options.expanded ? "wrap" : "clip");
+}
+
+/** One team message across chat rebuilds: its sender's own team, name, send time and text. */
+function teamMessageKey(message: { details?: unknown }): string {
+	const details = message.details as TeamMessageDetails;
+	return [details.team, details.from, details.sentAt, details.message].join("\0");
+}
+
+/**
+ * Wraps a team message renderer so a left click toggles that one message, as Pi's tool rows do.
+ * Shown = Ctrl+O's global `expanded` OR the message's clicked flag. Pi tells a renderer of a Ctrl+O change only by
+ * rendering again with the new `expanded`, so the first render that sees a change clears every clicked flag.
+ */
+// Remove when Pi ships click-toggle for custom messages: remotes-automation desks/2026-12-05-simple-team-81/PI-ISSUE-DRAFT.md
+export function clickToggledTeamMessages<Options extends { expanded: boolean }, Theme>(
+	render: (message: { details?: unknown }, options: Options, theme: Theme) => Component | undefined,
+): (message: { details?: unknown }, options: Options, theme: Theme) => Component | undefined {
+	const clicked = new Set<string>();
+	let globalExpanded = false;
+	return (message, options, theme) => {
+		if (options.expanded !== globalExpanded) clicked.clear();
+		globalExpanded = options.expanded;
+		const view = (): Component | undefined => render(message, { ...options, expanded: options.expanded || clicked.has(teamMessageKey(message)) }, theme);
+		const initial = view();
+		if (!initial) return undefined;
+		const holder = new Container();
+		holder.addChild(initial);
+		return new MouseRegion(holder, (event) => {
+			if (event.type !== "click" || event.button !== "left") return undefined;
+			const key = teamMessageKey(message);
+			if (!clicked.delete(key)) clicked.add(key);
+			holder.clear();
+			holder.addChild(view()!);
+			return { handled: true };
+		});
+	};
 }
