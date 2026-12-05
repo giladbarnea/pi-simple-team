@@ -634,6 +634,47 @@ test("the /team header shares actual activity and the editor pulse without a sec
 	}
 });
 
+test("the /team picker marks exactly the working teammates with the editor's pulse frame (issue 83)", async () => {
+	const fake = installFakeCommands();
+	const pane = editorPane();
+	const host = new ExtensionHost(pane.context);
+	const command = host.commands.get("team");
+	const teammate = (name: string) => ({ name, systemPrompt: "Work.", model: "fake/fake-model" });
+	const theme = { bold: (text: string) => text, fg: (token: string, text: string) => token === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	const pulse = /\x1b\[36m([●•]{3})\x1b\[39m/;
+	let overlay: Component | undefined;
+	try {
+		await host.execute("team_spawn", { teamName: "picker-backend", commonPrompt: "Work.", startIdle: true, teammates: [teammate("reviewer"), teammate("fixer")] });
+		await host.execute("team_spawn", { teamName: "picker-frontend", commonPrompt: "Work.", startIdle: true, teammates: [teammate("designer")] });
+		assert.ok(command, "The extension must expose /team.");
+		await command.handler("", { mode: "tui", ui: { custom: (factory: (tui: TUI, palette: typeof theme, keybindings: unknown, done: () => void) => Component) => {
+			overlay = factory({ terminal: { rows: 40 }, requestRender: () => undefined } as unknown as TUI, theme, {}, () => undefined);
+		} } } as unknown as ExtensionCommandContext);
+		const row = (name: string): string => {
+			const line = overlay?.render(120).find((candidate) => stripVTControlCharacters(candidate).includes(` ${name} `));
+			assert.ok(line, `Expected a picker row for ${name}.`);
+			return line;
+		};
+		assert.match(overlay!.render(120).join("\n"), /Teams · 2/);
+		for (const name of ["reviewer", "fixer", "designer"]) assert.doesNotMatch(row(name), pulse, `Idle ${name} has no pulse.`);
+
+		await host.execute("team_send_message", { targets: ["fixer"], message: "Do the work" });
+		await waitFor(() => pulse.test(row("fixer")));
+		const editorFrame = pane.lines(100, true).join("").match(pulse)?.[1];
+		assert.ok(editorFrame, "The editor row pulses while fixer works.");
+		assert.equal(row("fixer").match(pulse)?.[1], editorFrame, "The picker draws the editor's own pulse frame.");
+		for (const name of ["reviewer", "designer"]) assert.doesNotMatch(row(name), pulse, `Only working teammates pulse, not ${name}.`);
+
+		await host.execute("team_send_message", { targets: ["fixer"], message: "complete-this-run" });
+		await waitFor(() => pane.lines().length === 0);
+		assert.doesNotMatch(row("fixer"), pulse, "The pulse leaves the row when its run settles.");
+	} finally {
+		overlay?.handleInput?.("\u001b");
+		await host.shutdown();
+		fake.restore();
+	}
+});
+
 /** A second, standalone Pi Wake install: its own copy of the package files, so it loads as a separate module, as Pi loads two installs. */
 async function standalonePiWake(): Promise<{ factory: ExtensionFactory; remove: () => void }> {
 	const bundled = path.dirname(fileURLToPath(import.meta.resolve("@giladbarnea/pi-wake")));

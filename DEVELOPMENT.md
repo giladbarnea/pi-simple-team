@@ -91,4 +91,4 @@ Basic sanity flow — use it as a skeleton for testing the behavior you want.
 8. Press Up and Down. Verify the focus marker moves only between the message and log widgets and no region moves.
 9. Press Enter on each widget. Verify it expands under the team header, shows older content than the dashboard, and keeps refreshing live.
 10. Press Esc in a zoomed widget. Verify it returns to the dashboard. Press Esc again and verify the overlay closes.
-11. Spawn a second team and reopen `/team`. Verify the selector lists both teams and opens the selected dashboard.
+11. Spawn a second team and reopen `/team`. Verify the picker lists both teams with each teammate's status, pulses before working teammates only, and opens the selected dashboard.

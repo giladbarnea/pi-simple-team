@@ -1,8 +1,9 @@
 import { stripVTControlCharacters } from "node:util";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { getKeybindings, SelectList, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type SelectItem, type TUI } from "@earendil-works/pi-tui";
+import { getKeybindings, sliceByColumn, truncateToWidth, visibleWidth, wrapTextWithAnsi, type Component, type TUI } from "@earendil-works/pi-tui";
 
 import {
+	actorHueToken,
 	memberRows,
 	relativeTimeText,
 	clipTeamLines,
@@ -27,7 +28,8 @@ export interface TeamSnapshot {
 	statuses: Record<string, TeamStatusView>;
 	teammates: Record<string, TeammateView>;
 	log: TeamLogEntry[];
-	working?: { count: number; pulse: string };
+	/** The working teammates' names, in roster order, and the shared editor pulse frame. Absent while nobody works. */
+	working?: { names: string[]; pulse: string };
 }
 
 export type TeamSnapshotSource = () => readonly TeamSnapshot[];
@@ -39,6 +41,24 @@ const STATUS_ROWS_PER_MEMBER = 3;
 const MESSAGES_MINIMUM_HEIGHT = 5;
 /** Team Log keeps one row inside its borders. */
 const LOG_MINIMUM_HEIGHT = 3;
+/** The picker's gap after the widest entry of a column, as SelectList's PRIMARY_COLUMN_GAP. */
+const PICKER_COLUMN_GAP = 2;
+/** The selection bar and its space, before every team and teammate row. */
+const PICKER_BAR_WIDTH = 2;
+/** A teammate row's indent under its team name, then the pulse column reserved on every teammate row. */
+const TEAMMATE_INDENT = 2;
+const PULSE_COLUMN_WIDTH = 4;
+/** The picker's title, the empty row under it, and the empty row and key hint above the bottom border. */
+const PICKER_CHROME_HEIGHT = 4;
+
+/** Picker positions that depend only on team and teammate names, so a pulse tick formats only the visible rows. */
+interface PickerLayout {
+	key: string;
+	teamColumn: number;
+	phraseColumn: number;
+	blockStarts: number[];
+	totalRows: number;
+}
 
 type ZoomableWidget = "messages" | "log";
 
@@ -182,8 +202,11 @@ function selectNewestMessageLines(messages: TeamMessageDetails[], height: number
 }
 
 class TeamOverviewOverlay implements Component {
-	private selector?: SelectList;
-	private selectorTeamNames?: string;
+	/** The teams the picker last drew; set only while the picker is showing. */
+	private pickerTeams?: readonly TeamSnapshot[];
+	private pickerIndex = 0;
+	private pickerTop = 0;
+	private pickerLayout?: PickerLayout;
 	private selectedTeamName?: string;
 	private focusedWidget: ZoomableWidget = "messages";
 	private zoomedWidget?: ZoomableWidget;
@@ -207,39 +230,11 @@ class TeamOverviewOverlay implements Component {
 		this.refreshTimer.unref?.();
 	}
 
-	/** Teams can appear or vanish while the overlay is open, so the selector follows the current snapshot. */
-	private refreshSelector(teams: readonly TeamSnapshot[]): void {
-		const teamNames = teams.map((team) => team.name).join("\n");
-		if (this.selector && this.selectorTeamNames === teamNames) return;
-		this.selectorTeamNames = teamNames;
-		const items: SelectItem[] = teams.map((team) => ({
-			value: team.name,
-			label: team.name,
-			description: `${team.roster.length} teammate${team.roster.length === 1 ? "" : "s"}`,
-		}));
-		this.selector = new SelectList(items, this.selectorHeight(teams.length), {
-			selectedPrefix: (text) => this.theme.fg("accent", text),
-			selectedText: (text) => this.theme.fg("accent", text),
-			description: (text) => this.theme.fg("muted", text),
-			scrollInfo: (text) => this.theme.fg("dim", text),
-			noMatch: (text) => this.theme.fg("warning", text),
-		});
-		this.selector.onSelect = (item) => {
-			this.selectedTeamName = item.value;
-			this.tui.requestRender();
-		};
-		this.selector.onCancel = this.close;
-	}
-
 	handleInput(data: string): void {
-		if (!this.selectedTeamName && this.selector) {
-			this.selector.handleInput(data);
-			this.tui.requestRender();
-			return;
-		}
 		const keybindings = getKeybindings();
 		const cancel = keybindings.matches(data, "tui.select.cancel");
 		const confirm = keybindings.matches(data, "tui.select.confirm");
+		if (!this.selectedTeamName && this.pickerTeams) return this.handlePickerInput(this.pickerTeams, data, confirm, cancel);
 		if (this.openLogOutput) return this.handleOutputInput(this.openLogOutput, data, cancel || confirm);
 		if (cancel) {
 			if (!this.zoomedWidget) {
@@ -262,6 +257,17 @@ class TeamOverviewOverlay implements Component {
 		if (this.zoomedWidget) return;
 		if (keybindings.matches(data, "tui.select.up")) this.focusedWidget = "messages";
 		else if (keybindings.matches(data, "tui.select.down")) this.focusedWidget = "log";
+		else return;
+		this.tui.requestRender();
+	}
+
+	/** Up and Down wrap around the teams, as SelectList did. */
+	private handlePickerInput(teams: readonly TeamSnapshot[], data: string, confirm: boolean, cancel: boolean): void {
+		const keybindings = getKeybindings();
+		if (cancel) return this.close();
+		if (confirm) this.selectedTeamName = teams[this.pickerIndex]!.name;
+		else if (keybindings.matches(data, "tui.select.up")) this.pickerIndex = (this.pickerIndex + teams.length - 1) % teams.length;
+		else if (keybindings.matches(data, "tui.select.down")) this.pickerIndex = (this.pickerIndex + 1) % teams.length;
 		else return;
 		this.tui.requestRender();
 	}
@@ -314,15 +320,13 @@ class TeamOverviewOverlay implements Component {
 			const team = teams.find((candidate) => candidate.name === this.selectedTeamName)!;
 			return this.zoomedWidget ? this.zoom(team, this.zoomedWidget, width, height) : this.dashboard(team, width, height);
 		}
-		if (teams.length > 1) this.refreshSelector(teams);
-		else this.selector = undefined;
+		this.pickerTeams = teams.length > 1 ? teams : undefined;
 		const innerHeight = height - 2;
-		return this.frame(this.content(Math.max(1, width - 4), teams).slice(0, innerHeight), width, height);
+		return this.frame(this.content(Math.max(1, width - 4), innerHeight, teams).slice(0, innerHeight), width, height);
 	}
 
 	invalidate(): void {
 		this.previews.invalidate();
-		this.selector?.invalidate();
 	}
 
 	dispose(): void {
@@ -338,27 +342,81 @@ class TeamOverviewOverlay implements Component {
 		this.done();
 	};
 
-	private selectorHeight(teamCount: number): number {
-		return Math.max(1, Math.min(teamCount, Math.floor(this.tui.terminal.rows * 0.9) - 8));
+	/** The picker or its empty state, each row 1 cell in from the frame, as `region()` keeps panel text. */
+	private content(width: number, height: number, teams: readonly TeamSnapshot[]): string[] {
+		const title = (text: string): string => this.theme.fg("text", this.theme.bold(text));
+		const rows = teams.length === 0
+			? [title("Teams"), "", "No teams exist.", "", this.theme.fg("dim", "Esc close")]
+			: [
+				title(`Teams · ${teams.length}`),
+				"",
+				...this.pickerRows(teams, Math.max(1, width - 1), Math.max(1, height - PICKER_CHROME_HEIGHT)),
+				"",
+				this.theme.fg("dim", "↑↓ select · Enter open · Esc close"),
+			];
+		return rows.map((row) => ` ${row}`);
 	}
 
-	private content(width: number, teams: readonly TeamSnapshot[]): string[] {
-		if (teams.length === 0) {
-			return [
-				this.theme.fg("accent", this.theme.bold("Teams")),
-				"",
-				"No teams exist.",
-				"",
-				this.theme.fg("dim", "Esc close"),
-			];
-		}
-		return [
-			this.theme.fg("accent", this.theme.bold("Select a team")),
-			"",
-			...this.selector!.render(width),
-			"",
-			this.theme.fg("dim", "↑↓ select · Enter open · Esc close"),
-		];
+	private layoutFor(teams: readonly TeamSnapshot[]): PickerLayout {
+		const key = teams.map((team) => [team.name, ...team.roster].join("\n")).join("\n\n");
+		if (this.pickerLayout?.key === key) return this.pickerLayout;
+		let nextStart = 0;
+		const blockStarts = teams.map((team) => {
+			const start = nextStart;
+			nextStart += team.roster.length + 2;
+			return start;
+		});
+		this.pickerLayout = {
+			key,
+			teamColumn: Math.max(...teams.map((team) => visibleWidth(team.name))) + PICKER_COLUMN_GAP,
+			phraseColumn: TEAMMATE_INDENT + PULSE_COLUMN_WIDTH + Math.max(0, ...teams.flatMap((team) => team.roster.map((name) => visibleWidth(name)))) + PICKER_COLUMN_GAP,
+			blockStarts,
+			totalRows: nextStart - 1,
+		};
+		return this.pickerLayout;
+	}
+
+	/** One block per team, its header then a row per teammate, scrolled so the selected block shows whole when it fits. Formats only the visible rows. */
+	private pickerRows(teams: readonly TeamSnapshot[], width: number, height: number): string[] {
+		const layout = this.layoutFor(teams);
+		this.pickerIndex = Math.min(this.pickerIndex, teams.length - 1);
+		const selectedStart = layout.blockStarts[this.pickerIndex]!;
+		const selectedEnd = selectedStart + teams[this.pickerIndex]!.roster.length + 1;
+		this.pickerTop = Math.min(selectedStart, Math.max(this.pickerTop, selectedEnd - height), Math.max(0, layout.totalRows - height));
+		const top = this.pickerTop;
+		const bottom = Math.min(layout.totalRows, top + height);
+		const rows = Array.from({ length: bottom - top }, () => "");
+		teams.forEach((team, index) => {
+			const start = layout.blockStarts[index]!;
+			const selected = index === this.pickerIndex;
+			for (let row = Math.max(start, top); row < Math.min(start + team.roster.length + 1, bottom); row++) {
+				rows[row - top] = row === start ? this.pickerTeamRow(team, selected, layout, width) : this.pickerTeammateRow(team, team.roster[row - start - 1]!, selected, layout, width);
+			}
+		});
+		return rows;
+	}
+
+	private pickerBar(selected: boolean): string {
+		return `${selected ? this.theme.fg("accent", glyphs().codeBar) : " "} `;
+	}
+
+	private pickerTeamRow(team: TeamSnapshot, selected: boolean, layout: PickerLayout, width: number): string {
+		const name = selected ? this.theme.bold(this.theme.fg("text", team.name)) : team.name;
+		const gap = " ".repeat(layout.teamColumn - visibleWidth(team.name));
+		return truncateToWidth(`${this.pickerBar(selected)}${name}${gap}${this.theme.fg("muted", `Created ${relativeTimeText(team.created)}`)}`, width, "…");
+	}
+
+	/** Pulse column, name in its roster hue, then the phrase in the shared column and its time, which stays visible while it fits. */
+	private pickerTeammateRow(team: TeamSnapshot, name: string, selected: boolean, layout: PickerLayout, width: number): string {
+		const pulse = team.working?.names.includes(name) ? team.working.pulse : "";
+		const pulseCell = `${pulse && this.theme.fg("accent", pulse)}${" ".repeat(PULSE_COLUMN_WIDTH - visibleWidth(pulse))}`;
+		const lead = `${" ".repeat(TEAMMATE_INDENT)}${pulseCell}${this.theme.fg(actorHueToken(name, team.roster), name)}`;
+		const gap = " ".repeat(layout.phraseColumn - TEAMMATE_INDENT - PULSE_COLUMN_WIDTH - visibleWidth(name));
+		const status = team.statuses[name]!;
+		const time = ` · ${relativeTimeText(status.updated)}`;
+		const phraseRoom = width - PICKER_BAR_WIDTH - layout.phraseColumn - visibleWidth(time);
+		const phrase = truncateToWidth(status.phrase.replace(/\s+/g, " "), Math.max(1, phraseRoom), "…");
+		return truncateToWidth(`${this.pickerBar(selected)}${lead}${gap}${this.theme.fg("muted", phrase)}${this.theme.fg("dim", time)}`, width, "…");
 	}
 
 	private headerRegion(team: TeamSnapshot, hint: string, contentWidth: number, headerHeight: number, breadcrumb?: string): string[] {
@@ -367,7 +425,7 @@ class TeamOverviewOverlay implements Component {
 			muted(`Created ${relativeTimeText(team.created)}`),
 			muted(`${team.roster.length} teammate${team.roster.length === 1 ? "" : "s"}`),
 		];
-		if (team.working) metadata.push(`${this.theme.fg("accent", team.working.pulse)} ${muted(`${team.working.count} working`)}`);
+		if (team.working) metadata.push(`${this.theme.fg("accent", team.working.pulse)} ${muted(`${team.working.names.length} working`)}`);
 		metadata.push(muted(hint));
 		const title = breadcrumb ? `Team: ${team.name} ${glyphs().chevron} ${breadcrumb}` : `Team: ${team.name}`;
 		return this.region(this.theme.fg("accent", this.theme.bold(title)), [metadata.join(muted(" · "))], contentWidth, headerHeight);
