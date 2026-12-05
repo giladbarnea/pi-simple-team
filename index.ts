@@ -647,7 +647,7 @@ function ownedTeamSnapshots(owner: symbol, pulse: string | undefined): TeamSnaps
 	return [...teams.values()]
 		.filter((team) => team.owner === owner)
 		.map((team) => {
-			const count = workingTeammates(team).length;
+			const names = workingTeammates(team).map((teammate) => teammate.name);
 			return {
 				name: team.name,
 				created: team.created,
@@ -655,7 +655,7 @@ function ownedTeamSnapshots(owner: symbol, pulse: string | undefined): TeamSnaps
 				statuses: formatStatus(team),
 				teammates: teammateViews(team),
 				log: [...team.log],
-				working: count > 0 && pulse !== undefined ? { count, pulse } : undefined,
+				working: names.length > 0 && pulse !== undefined ? { names, pulse } : undefined,
 			};
 		});
 }
