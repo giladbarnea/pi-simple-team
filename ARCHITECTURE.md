@@ -212,7 +212,7 @@ Messages, context usage, and logs share `targets`. A team selects its teammates.
 
 The overlay calls its snapshot source on every render. Its 500 ms timer requests regular refreshes while the overlay is open and is cleared on close. The header's working pulse uses the editor row's current frame: the editor's existing 320 ms timer already requests TUI redraws, so the overlay needs no pulse timer of its own.
 
-With no snapshots, the command renders an empty state. One snapshot opens directly. Multiple snapshots render a picker before the dashboard: one block per team, its name and age, then a row per teammate with its status phrase and time. Working teammates show the pulse in a column reserved before every teammate name. The picker scrolls by team block, keeps the selected block whole when it fits, and formats only the visible rows; its column widths are cached by team and teammate names.
+With no snapshots, the command renders an empty state. One snapshot opens directly. Multiple snapshots render a picker before the dashboard: one block per team, its name and age, then a row per teammate with its status phrase and time. Each phrase starts two cells after its teammate's name. Working teammates show the pulse in a column reserved before every teammate name. The picker scrolls by team block, keeps the selected block whole when it fits, and formats only the visible rows; its layout is cached by team names and sizes.
 
 The 90% overlay has one outer frame and fixed bordered regions for metadata, status, messages, and the non-message log. Region heights depend on the terminal height, not incoming data, so updates cannot move the boundaries. The view has no scrolling path.
 

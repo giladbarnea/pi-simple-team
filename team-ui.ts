@@ -48,14 +48,15 @@ const PICKER_BAR_WIDTH = 2;
 /** A teammate row's indent under its team name, then the pulse column reserved on every teammate row. */
 const TEAMMATE_INDENT = 2;
 const PULSE_COLUMN_WIDTH = 4;
+/** A teammate's status phrase starts this many cells after its own name; phrases share no column. */
+const NAME_PHRASE_GAP = 2;
 /** The picker's title, the empty row under it, and the empty row and key hint above the bottom border. */
 const PICKER_CHROME_HEIGHT = 4;
 
-/** Picker positions that depend only on team and teammate names, so a pulse tick formats only the visible rows. */
+/** Picker positions that depend only on team names and team sizes, so a pulse tick formats only the visible rows. */
 interface PickerLayout {
 	key: string;
 	teamColumn: number;
-	phraseColumn: number;
 	blockStarts: number[];
 	totalRows: number;
 }
@@ -358,7 +359,7 @@ class TeamOverviewOverlay implements Component {
 	}
 
 	private layoutFor(teams: readonly TeamSnapshot[]): PickerLayout {
-		const key = teams.map((team) => [team.name, ...team.roster].join("\n")).join("\n\n");
+		const key = teams.map((team) => `${team.name}\n${team.roster.length}`).join("\n\n");
 		if (this.pickerLayout?.key === key) return this.pickerLayout;
 		let nextStart = 0;
 		const blockStarts = teams.map((team) => {
@@ -369,7 +370,6 @@ class TeamOverviewOverlay implements Component {
 		this.pickerLayout = {
 			key,
 			teamColumn: Math.max(...teams.map((team) => visibleWidth(team.name))) + PICKER_COLUMN_GAP,
-			phraseColumn: TEAMMATE_INDENT + PULSE_COLUMN_WIDTH + Math.max(0, ...teams.flatMap((team) => team.roster.map((name) => visibleWidth(name)))) + PICKER_COLUMN_GAP,
 			blockStarts,
 			totalRows: nextStart - 1,
 		};
@@ -390,7 +390,7 @@ class TeamOverviewOverlay implements Component {
 			const start = layout.blockStarts[index]!;
 			const selected = index === this.pickerIndex;
 			for (let row = Math.max(start, top); row < Math.min(start + team.roster.length + 1, bottom); row++) {
-				rows[row - top] = row === start ? this.pickerTeamRow(team, selected, layout, width) : this.pickerTeammateRow(team, team.roster[row - start - 1]!, selected, layout, width);
+				rows[row - top] = row === start ? this.pickerTeamRow(team, selected, layout, width) : this.pickerTeammateRow(team, team.roster[row - start - 1]!, selected, width);
 			}
 		});
 		return rows;
@@ -406,17 +406,16 @@ class TeamOverviewOverlay implements Component {
 		return truncateToWidth(`${this.pickerBar(selected)}${name}${gap}${this.theme.fg("muted", `Created ${relativeTimeText(team.created)}`)}`, width, "…");
 	}
 
-	/** Pulse column, name in its roster hue, then the phrase in the shared column and its time, which stays visible while it fits. */
-	private pickerTeammateRow(team: TeamSnapshot, name: string, selected: boolean, layout: PickerLayout, width: number): string {
+	/** Pulse column, name in its roster hue, then the phrase two cells after the name and its time, which stays visible while it fits. */
+	private pickerTeammateRow(team: TeamSnapshot, name: string, selected: boolean, width: number): string {
 		const pulse = team.working?.names.includes(name) ? team.working.pulse : "";
 		const pulseCell = `${pulse && this.theme.fg("accent", pulse)}${" ".repeat(PULSE_COLUMN_WIDTH - visibleWidth(pulse))}`;
 		const lead = `${" ".repeat(TEAMMATE_INDENT)}${pulseCell}${this.theme.fg(actorHueToken(name, team.roster), name)}`;
-		const gap = " ".repeat(layout.phraseColumn - TEAMMATE_INDENT - PULSE_COLUMN_WIDTH - visibleWidth(name));
 		const status = team.statuses[name]!;
 		const time = ` · ${relativeTimeText(status.updated)}`;
-		const phraseRoom = width - PICKER_BAR_WIDTH - layout.phraseColumn - visibleWidth(time);
+		const phraseRoom = width - PICKER_BAR_WIDTH - TEAMMATE_INDENT - PULSE_COLUMN_WIDTH - visibleWidth(name) - NAME_PHRASE_GAP - visibleWidth(time);
 		const phrase = truncateToWidth(status.phrase.replace(/\s+/g, " "), Math.max(1, phraseRoom), "…");
-		return truncateToWidth(`${this.pickerBar(selected)}${lead}${gap}${this.theme.fg("muted", phrase)}${this.theme.fg("dim", time)}`, width, "…");
+		return truncateToWidth(`${this.pickerBar(selected)}${lead}${" ".repeat(NAME_PHRASE_GAP)}${this.theme.fg("muted", phrase)}${this.theme.fg("dim", time)}`, width, "…");
 	}
 
 	private headerRegion(team: TeamSnapshot, hint: string, contentWidth: number, headerHeight: number, breadcrumb?: string): string[] {
