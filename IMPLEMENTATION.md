@@ -87,6 +87,8 @@ Tool-specific TUI logic lives in `render.ts`; reusable display primitives live i
 
 Teammate→main messages no longer go through `pi.sendUserMessage` (which disguised them as user-typed messages). They are `pi.sendMessage` custom messages (`customType: "pi-simple-team"`, `deliverAs: "steer"` + `triggerTurn: true` preserves the old busy/idle delivery semantics) rendered as a `◆ from → main · team · time` header over the quoted body. The LLM-facing content string is unchanged.
 
+In fullscreen Pi, a left click on a team message toggles that one message, as Pi's tool rows do. Pi gives custom messages no click handling yet, so `clickToggledTeamMessages` wraps the renderer in a `MouseRegion`. A message shows expanded when Ctrl+O has expanded everything or the message was clicked. A Ctrl+O change clears every clicked flag, so Ctrl+O stays the master switch.
+
 Renderers only shape the TUI. Most tools return JSON text to the LLM; `team_log` returns a formatted text page with structured details. `test/render.test.ts` covers the builders.
 
 Resume renders the complete roster, including pre-existing active work and still-stopped teammates. Logs group selected teams by name and ID. One global limit and a timestamp/team-ID/sequence cursor keep cross-team pages complete.
