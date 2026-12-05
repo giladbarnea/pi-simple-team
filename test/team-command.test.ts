@@ -1152,7 +1152,7 @@ describe("/team picker (issue 83)", () => {
 		return line;
 	}
 
-	test("aligns Created after the widest team name and phrases after the widest teammate lead, across teams, by display width", async () => {
+	test("aligns Created after the widest team name, and puts each phrase two cells after its own teammate name, by display width", async () => {
 		const host = new TeamCommandHost();
 		const teams = [
 			pickerTeam("short", { ab: "phrase-ab" }),
@@ -1163,7 +1163,6 @@ describe("/team picker (issue 83)", () => {
 			await host.openSnapshots(() => teams, (component) => {
 				const lines = component.render(120);
 				const widestTeam = Math.max(...teams.map((team) => visibleWidth(team.name)));
-				const widestTeammate = Math.max(...["ab", "名前", "x", "reviewer"].map((name) => visibleWidth(name)));
 				// Border, pad, then the 2-cell selection bar column before every name.
 				const nameStart = 4;
 				for (const team of teams) {
@@ -1175,7 +1174,7 @@ describe("/team picker (issue 83)", () => {
 				for (const [name, phrase] of [["ab", "phrase-ab"], ["名前", "phrase-kanji"], ["x", "phrase-x"], ["reviewer", "phrase-reviewer"]] as const) {
 					const row = rowWith(lines, phrase);
 					assert.equal(columnOf(row, name), nameStart + 2 + 4, `Names share one column after the indent and the pulse column: ${name}`);
-					assert.equal(columnOf(row, phrase), nameStart + 2 + 4 + widestTeammate + 2, `Phrases share one column: ${name}`);
+					assert.equal(columnOf(row, phrase), nameStart + 2 + 4 + visibleWidth(name) + 2, `The phrase starts two cells after its own name, not in a shared column: ${name}`);
 					assert.match(row, new RegExp(`${phrase} · 1m ago`), "No colon after the name; the time follows the phrase.");
 					assert.doesNotMatch(row, new RegExp(`${name}:`));
 				}
