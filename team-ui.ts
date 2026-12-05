@@ -6,6 +6,7 @@ import {
 	actorHueToken,
 	memberRows,
 	relativeTimeText,
+	statusWordToken,
 	clipTeamLines,
 	foldLogEntries,
 	logBodyParts,
@@ -406,7 +407,7 @@ class TeamOverviewOverlay implements Component {
 		return truncateToWidth(`${this.pickerBar(selected)}${name}${gap}${this.theme.fg("muted", `Created ${relativeTimeText(team.created)}`)}`, width, "…");
 	}
 
-	/** Pulse column, name in its roster hue, then the phrase two cells after the name and its time, which stays visible while it fits. */
+	/** Pulse column, name in its roster hue, then the phrase two cells after the name and its time, which stays visible while it fits. An errored status's phrase takes the `error` token its word takes in the Status panel. */
 	private pickerTeammateRow(team: TeamSnapshot, name: string, selected: boolean, width: number): string {
 		const pulse = team.working?.names.includes(name) ? team.working.pulse : "";
 		const pulseCell = `${pulse && this.theme.fg("accent", pulse)}${" ".repeat(PULSE_COLUMN_WIDTH - visibleWidth(pulse))}`;
@@ -415,7 +416,7 @@ class TeamOverviewOverlay implements Component {
 		const time = ` · ${relativeTimeText(status.updated)}`;
 		const phraseRoom = width - PICKER_BAR_WIDTH - TEAMMATE_INDENT - PULSE_COLUMN_WIDTH - visibleWidth(name) - NAME_PHRASE_GAP - visibleWidth(time);
 		const phrase = truncateToWidth(status.phrase.replace(/\s+/g, " "), Math.max(1, phraseRoom), "…");
-		return truncateToWidth(`${this.pickerBar(selected)}${lead}${" ".repeat(NAME_PHRASE_GAP)}${this.theme.fg("muted", phrase)}${this.theme.fg("dim", time)}`, width, "…");
+		return truncateToWidth(`${this.pickerBar(selected)}${lead}${" ".repeat(NAME_PHRASE_GAP)}${this.theme.fg(statusWordToken(status.word) === "error" ? "error" : "muted", phrase)}${this.theme.fg("dim", time)}`, width, "…");
 	}
 
 	private headerRegion(team: TeamSnapshot, hint: string, contentWidth: number, headerHeight: number, breadcrumb?: string): string[] {

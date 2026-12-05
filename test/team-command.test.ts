@@ -1208,6 +1208,25 @@ describe("/team picker (issue 83)", () => {
 		}
 	});
 
+	test("draws an errored teammate's phrase in the error token, as the Status panel colors its word; idle, working and stopped stay muted", async () => {
+		const host = new TeamCommandHost(40, undefined, tagTheme);
+		const team = pickerTeam("alpha", { builder: "phrase-working", curator: "phrase-idle", stopper: "phrase-stopped", errorer: "phrase-error", failer: "phrase-failed" }, ["builder"]);
+		team.statuses.stopper = { ...team.statuses.stopper!, word: "stopped" };
+		team.statuses.errorer = { ...team.statuses.errorer!, word: "error" };
+		team.statuses.failer = { ...team.statuses.failer!, word: "failed" };
+		team.teammates = { stopper: { name: "stopper", live: false } };
+		try {
+			await host.openSnapshots(() => [team, pickerTeam("beta", { solo: "phrase-solo" })], (component) => {
+				const lines = component.render(120);
+				for (const phrase of ["phrase-error", "phrase-failed"]) assert.match(rowWith(lines, phrase), new RegExp(`«error:${phrase}»`), `Expected ${phrase} in the error token.`);
+				for (const phrase of ["phrase-working", "phrase-idle", "phrase-stopped", "phrase-solo"]) assert.match(rowWith(lines, phrase), new RegExp(`«muted:${phrase}»`), `Expected ${phrase} unchanged, in muted.`);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
 	test("titles the picker Teams · N in the text token, bold, not accent, and the empty state alike", async () => {
 		const host = new TeamCommandHost(40, undefined, tagTheme);
 		let teams: TeamSnapshot[] = [pickerTeam("alpha", { builder: "a" }), pickerTeam("beta", { solo: "b" })];
