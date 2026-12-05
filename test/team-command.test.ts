@@ -358,7 +358,7 @@ describe("/team", () => {
 				const text = component.render(90).join("\n");
 				assert.match(text, /Team: single-team-command-test/);
 				assert.match(text, /╭─ Status · latest 1 of 1/);
-				assert.doesNotMatch(text, /Select a team/);
+				assert.doesNotMatch(text, /Teams · /);
 				close(component);
 			});
 		} finally {
@@ -374,7 +374,7 @@ describe("/team", () => {
 			await host.openTeam((component, settings) => {
 				assertLargeCenteredOverlay(settings);
 				const selectionText = component.render(90).join("\n");
-				assert.match(selectionText, /Select a team/);
+				assert.match(selectionText, /Teams · 2/);
 				assert.match(selectionText, /first-team-command-test/);
 				assert.match(selectionText, /second-team-command-test/);
 
@@ -382,7 +382,7 @@ describe("/team", () => {
 				component.handleInput?.("\r");
 				const overviewText = component.render(90).join("\n");
 				assert.match(overviewText, /Team: second-team-command-test/);
-				assert.doesNotMatch(overviewText, /Select a team/);
+				assert.doesNotMatch(overviewText, /Teams · 2/);
 				close(component);
 			});
 		} finally {
@@ -820,7 +820,7 @@ describe("/team", () => {
 					{ ...liveSnapshot([]), name: "second-appeared-team" },
 				];
 				const text = component.render(90).join("\n");
-				assert.match(text, /Select a team/, "Expected a selector once several teams appeared after the empty state.");
+				assert.match(text, /Teams · 2/, "Expected the picker once several teams appeared after the empty state.");
 				assert.match(text, /first-appeared-team/);
 				assert.match(text, /second-appeared-team/);
 				close(component);
@@ -1107,6 +1107,255 @@ describe("/team", () => {
 				assert.deepEqual(component.render(90), populatedLines, "Expected paging keys to leave the view untouched.");
 				component.handleInput?.("\u001b[B");
 				assert.deepEqual(borderIndexes(component.render(90)), borderIndexes(populatedLines), "Expected a focus move to keep every region in place.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+});
+
+describe("/team picker (issue 83)", () => {
+	const minutesAgo = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+	const tagTheme = {
+		bold: (text: string): string => `«bold:${text}»`,
+		bg: (_token: string, text: string): string => text,
+		fg: (token: string, text: string): string => `«${token}:${text}»`,
+	};
+	const accentPulseTheme = { ...identityTheme, fg: (token: string, text: string): string => token === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+
+	function pickerTeam(name: string, phrases: Record<string, string>, working?: string[]): TeamSnapshot {
+		return {
+			name,
+			created: minutesAgo(185),
+			roster: Object.keys(phrases),
+			statuses: {
+				main: { word: "available", phrase: "Main agent", updated: minutesAgo(90) },
+				...Object.fromEntries(Object.entries(phrases).map(([teammate, phrase]) => [teammate, { word: "idle", phrase, updated: minutesAgo(1) }])),
+			},
+			teammates: {},
+			log: [],
+			...(working ? { working: { names: working, pulse: "●••" } } : {}),
+		};
+	}
+
+	/** The display column where `needle` starts in a rendered row. */
+	function columnOf(line: string, needle: string): number {
+		const index = line.indexOf(needle);
+		assert.ok(index >= 0, `Expected ${JSON.stringify(needle)} in ${JSON.stringify(line)}`);
+		return visibleWidth(line.slice(0, index));
+	}
+
+	function rowWith(lines: string[], needle: string): string {
+		const line = lines.find((candidate) => candidate.includes(needle));
+		assert.ok(line, `Expected a row with ${JSON.stringify(needle)} in:\n${lines.join("\n")}`);
+		return line;
+	}
+
+	test("aligns Created after the widest team name, and puts each phrase two cells after its own teammate name, by display width", async () => {
+		const host = new TeamCommandHost();
+		const teams = [
+			pickerTeam("short", { ab: "phrase-ab" }),
+			pickerTeam("測定-team-🙂", { 名前: "phrase-kanji", x: "phrase-x" }),
+			pickerTeam("a-much-longer-team-name", { reviewer: "phrase-reviewer" }),
+		];
+		try {
+			await host.openSnapshots(() => teams, (component) => {
+				const lines = component.render(120);
+				const widestTeam = Math.max(...teams.map((team) => visibleWidth(team.name)));
+				// Border, pad, then the 2-cell selection bar column before every name.
+				const nameStart = 4;
+				for (const team of teams) {
+					const header = rowWith(lines, team.name);
+					assert.equal(columnOf(header, team.name), nameStart);
+					assert.equal(columnOf(header, "Created 3h 05m ago"), nameStart + widestTeam + 2, `Created column for ${team.name}`);
+					assert.doesNotMatch(header, /teammate|working/, "The header row carries only the name and Created.");
+				}
+				for (const [name, phrase] of [["ab", "phrase-ab"], ["名前", "phrase-kanji"], ["x", "phrase-x"], ["reviewer", "phrase-reviewer"]] as const) {
+					const row = rowWith(lines, phrase);
+					assert.equal(columnOf(row, name), nameStart + 2 + 4, `Names share one column after the indent and the pulse column: ${name}`);
+					assert.equal(columnOf(row, phrase), nameStart + 2 + 4 + visibleWidth(name) + 2, `The phrase starts two cells after its own name, not in a shared column: ${name}`);
+					assert.match(row, new RegExp(`${phrase} · 1m ago`), "No colon after the name; the time follows the phrase.");
+					assert.doesNotMatch(row, new RegExp(`${name}:`));
+				}
+				assert.doesNotMatch(lines.join("\n"), /Main agent/, "Main is not a teammate row.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("reserves a 4-cell pulse column: the shared pulse in accent on working rows only, blank when nobody works", async () => {
+		const host = new TeamCommandHost(40, undefined, accentPulseTheme);
+		let teams = [pickerTeam("alpha", { builder: "phrase-builder", curator: "phrase-curator" }, ["builder"]), pickerTeam("beta", { solo: "phrase-solo" })];
+		try {
+			await host.openSnapshots(() => teams, (component) => {
+				let lines = component.render(100);
+				assert.match(rowWith(lines, "phrase-builder"), /  \x1b\[36m●••\x1b\[39m builder/, "A working teammate shows the pulse in accent, then one space, then its name.");
+				for (const phrase of ["phrase-curator", "phrase-solo"]) assert.doesNotMatch(rowWith(lines, phrase), /[●•]/, "Idle rows leave the pulse column blank.");
+				const nameColumns = ["builder", "curator", "solo"].map((name) => columnOf(rowWith(lines, `phrase-${name}`), name));
+				assert.deepEqual(new Set(nameColumns).size, 1, "Every name starts in one column, working or not.");
+
+				teams = [pickerTeam("alpha", { builder: "phrase-builder", curator: "phrase-curator" }), pickerTeam("beta", { solo: "phrase-solo" })];
+				lines = component.render(100);
+				assert.doesNotMatch(lines.join("\n"), /[●•]/, "Nobody works: no pulse anywhere.");
+				assert.deepEqual(["builder", "curator", "solo"].map((name) => columnOf(rowWith(lines, `phrase-${name}`), name)), nameColumns, "The column stays reserved when nobody works.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("draws an errored teammate's phrase in the error token, as the Status panel colors its word; idle, working and stopped stay muted", async () => {
+		const host = new TeamCommandHost(40, undefined, tagTheme);
+		const team = pickerTeam("alpha", { builder: "phrase-working", curator: "phrase-idle", stopper: "phrase-stopped", errorer: "phrase-error", failer: "phrase-failed" }, ["builder"]);
+		team.statuses.stopper = { ...team.statuses.stopper!, word: "stopped" };
+		team.statuses.errorer = { ...team.statuses.errorer!, word: "error" };
+		team.statuses.failer = { ...team.statuses.failer!, word: "failed" };
+		team.teammates = { stopper: { name: "stopper", live: false } };
+		try {
+			await host.openSnapshots(() => [team, pickerTeam("beta", { solo: "phrase-solo" })], (component) => {
+				const lines = component.render(120);
+				for (const phrase of ["phrase-error", "phrase-failed"]) assert.match(rowWith(lines, phrase), new RegExp(`«error:${phrase}»`), `Expected ${phrase} in the error token.`);
+				for (const phrase of ["phrase-working", "phrase-idle", "phrase-stopped", "phrase-solo"]) assert.match(rowWith(lines, phrase), new RegExp(`«muted:${phrase}»`), `Expected ${phrase} unchanged, in muted.`);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("titles the picker Teams · N in the text token, bold, not accent, and the empty state alike", async () => {
+		const host = new TeamCommandHost(40, undefined, tagTheme);
+		let teams: TeamSnapshot[] = [pickerTeam("alpha", { builder: "a" }), pickerTeam("beta", { solo: "b" })];
+		try {
+			await host.openSnapshots(() => teams, (component) => {
+				const title = component.render(100)[1]!;
+				assert.match(title, /«text:«bold:Teams · 2»»/);
+				assert.doesNotMatch(title, /accent/);
+				teams = [];
+				assert.match(component.render(100)[1]!, /«text:«bold:Teams»»/);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("pads every picker row, and the empty state, 1 cell in from the frame", async () => {
+		const host = new TeamCommandHost(24);
+		let teams: TeamSnapshot[] = [pickerTeam("alpha", { builder: "phrase-builder" }), pickerTeam("beta", { solo: "phrase-solo" })];
+		try {
+			await host.openSnapshots(() => teams, (component) => {
+				const assertPadded = (lines: string[], firstGlyphRows: string[]): void => {
+					for (const line of lines.slice(1, -1)) assert.match(line, /^│ /, `Expected a 1-cell pad: ${JSON.stringify(line)}`);
+					for (const text of firstGlyphRows) assert.ok(lines.some((line) => line.startsWith(`│ ${text}`)), `Expected ${JSON.stringify(text)} 1 cell in from the frame.`);
+				};
+				const picker = component.render(90);
+				assertPadded(picker, ["Teams · 2", "↑↓ select", `${glyphs().codeBar} alpha`, "  beta"]);
+				teams = [];
+				assertPadded(component.render(90), ["Teams", "No teams exist.", "Esc close"]);
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("Up and Down move the selection across team blocks, wrap around, and keep the selected block whole in a short terminal", async () => {
+		// 14 rows: a 12-row overlay, 10 inside the frame, 6 for team blocks after the title and the key hint.
+		const host = new TeamCommandHost(14);
+		const sizes = { t0: 3, t1: 1, t2: 4, t3: 1 };
+		const teams = Object.entries(sizes).map(([name, size]) =>
+			pickerTeam(name, Object.fromEntries(Array.from({ length: size }, (_, index) => [`${name}-m${index}`, `${name} phrase ${index}`]))));
+		try {
+			await host.openSnapshots(() => teams, (component) => {
+				const bar = glyphs().codeBar;
+				const assertSelected = (name: keyof typeof sizes): void => {
+					const lines = component.render(90);
+					assert.equal(lines.length, 12);
+					const marked = lines.filter((line) => line.startsWith(`│ ${bar} `));
+					assert.equal(marked.length, sizes[name] + 1, `Expected the whole ${name} block marked:\n${lines.join("\n")}`);
+					assert.match(marked[0]!, new RegExp(`${bar} ${name} +Created`), `Expected ${name}'s header first in its block.`);
+					for (let index = 0; index < sizes[name]; index++) assert.match(marked[index + 1]!, new RegExp(`${name}-m${index} +${name} phrase ${index}`));
+				};
+				assertSelected("t0");
+				for (const name of ["t1", "t2", "t3", "t0"] as const) {
+					component.handleInput?.("\u001b[B");
+					assertSelected(name);
+				}
+				component.handleInput?.("\u001b[A");
+				assertSelected("t3");
+				component.handleInput?.("\u001b[A");
+				assertSelected("t2");
+				component.handleInput?.("\r");
+				assert.match(component.render(90).join("\n"), /Team: t2/, "Enter opens the selected team's dashboard.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("a team taller than the picker shows its header and the teammates that fit", async () => {
+		const host = new TeamCommandHost(14);
+		const big = pickerTeam("big", Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`big-m${index}`, `phrase ${index}`])));
+		try {
+			await host.openSnapshots(() => [pickerTeam("small", { solo: "solo phrase" }), big], (component) => {
+				component.render(90);
+				component.handleInput?.("\u001b[B");
+				const lines = component.render(90);
+				assert.equal(lines.length, 12);
+				const blockRows = lines.slice(3, 9);
+				assert.match(blockRows[0]!, /big +Created/, "The selected block starts at the top of the list.");
+				assert.match(blockRows[5]!, /big-m4 +phrase 4/);
+				assert.match(lines[10]!, /↑↓ select/, "The key hint keeps its place.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("truncates a long phrase so its time stays visible, and never exceeds the frame", async () => {
+		const host = new TeamCommandHost();
+		const teams = [pickerTeam("alpha", { builder: `LONG-BEGIN ${"word ".repeat(40)}LONG-END` }), pickerTeam("beta", { solo: "line one\nline two" })];
+		try {
+			await host.openSnapshots(() => teams, (component) => {
+				for (const width of [60, 80, 120]) {
+					const lines = component.render(width);
+					for (const line of lines) assert.equal(visibleWidth(line), width);
+					const row = rowWith(lines, "LONG-BEGIN");
+					assert.match(stripVTControlCharacters(row), /LONG-BEGIN[^│]*… · 1m ago *│$/, `Expected the phrase cut before its time at width ${width}: ${JSON.stringify(row)}`);
+					assert.doesNotMatch(row, /LONG-END/);
+					assert.match(rowWith(lines, "line one"), /line one line two · 1m ago/, "A multi-line phrase stays on its row.");
+				}
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("formats only the visible teammate rows on a redraw", async () => {
+		const host = new TeamCommandHost(14);
+		let reads = 0;
+		const teams = Array.from({ length: 40 }, (_, index) => {
+			const team = pickerTeam(`team-${index}`, { [`member-${index}`]: `phrase ${index}` });
+			const entry = team.statuses[`member-${index}`]!;
+			Object.defineProperty(team.statuses, `member-${index}`, { enumerable: true, get: () => (reads++, entry) });
+			return team;
+		});
+		try {
+			await host.openSnapshots(() => teams, (component) => {
+				component.render(90);
+				reads = 0;
+				const lines = component.render(90);
+				const visible = lines.filter((line) => /member-\d+/.test(line)).length;
+				assert.equal(visible, 2, "Two 2-row blocks and a separator fit in 6 rows.");
+				assert.equal(reads, visible, "A redraw reads statuses only for the rows it draws.");
 				close(component);
 			});
 		} finally {
