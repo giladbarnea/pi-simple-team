@@ -41,7 +41,7 @@ Run `bun test` or `npm test` for the default suite. The parent repository's Pi c
 
 Opt-in real-Pi checks require `HOME` and `PI_CODING_AGENT_DIR` set to the same explicit sandbox, as shown below. The lifecycle and idle-context checks use local model endpoints. The small RPC connectivity check uses `openai-codex/gpt-5.6-luna` with low thinking and needs credentials provisioned inside that sandbox.
 
-Never let tests inherit live `PI_SIMPLE_TEAM_*` routing or credentials. The settlement regression uses Pi 1.1.0 or newer with local model responses and no discovered extensions:
+Never let tests inherit live `PI_SIMPLE_TEAM_*` routing or credentials. The settlement regression uses Pi 1.7.0 or newer with local model responses and no discovered extensions:
 
 ```sh
 sandbox=$(mktemp -d)
