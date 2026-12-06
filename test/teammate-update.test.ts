@@ -568,6 +568,20 @@ realPi("team_remove_teammates", () => {
 		});
 	});
 
+	test("completes a removal whose session file has a torn last line, counting the wakes Pi will load", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false, [{ name: "x" }, { name: "y" }]);
+			const { teammate } = (await finishFirstTurns(main, ["x", "y"])).get("x")!;
+			await main.execute("team_shutdown", { team: teamName });
+			const now = Date.now();
+			SessionManager.open(teammate.sessionFile).appendCustomEntry(reminderType, { sessionId: teammate.teammateId, id: "reminder-1", slug: "calm-otter", message: "Check the build.", armedAt: new Date(now).toISOString(), wakeAt: new Date(now + 3_600_000).toISOString(), state: "pending" } satisfies ReminderRecord);
+			fs.appendFileSync(teammate.sessionFile, `{"type":"custom","customType":"${reminderType}","data":{"sessionId":"${teammate.teammateId}","id":"rem`);
+			const result = await main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] });
+			assert.deepEqual(result.details.pendingWakes, ["Removed x. 1 pending wake stays with its session and fires when the session is opened again."]);
+			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["y"]);
+		});
+	});
+
 	test("refuses an unresolved import in a dormant team and cannot remove another session's dormant membership", async () => {
 		await withMain(async (main) => {
 			await main.spawn(false);

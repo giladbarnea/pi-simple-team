@@ -7,7 +7,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { EditorRows } from "./editor-rows.ts";
 import { useModelNames } from "./model-names.ts";
@@ -1634,12 +1634,11 @@ function unconfirmedStop(name: string): string {
 	return `Could not confirm that teammate "${name}" stopped.`;
 }
 
-/** One sentence per removed teammate whose session still owes wakes; they fire when that session is opened again. Absent when none does. */
+/** One sentence per removed teammate whose session still owes wakes; they fire when that session is opened again. Absent when none does. Reads entries as Pi does, skipping malformed lines. */
 function pendingWakesField(removed: RemovedTeammate[]): { pendingWakes?: string[] } {
 	const pendingWakes = removed.flatMap(({ name, teammateId, sessionFile }) => {
 		if (!fs.existsSync(sessionFile)) return [];
-		const entries = fs.readFileSync(sessionFile, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as SessionEntry);
-		const pending = pendingWakeCount(entries, teammateId);
+		const pending = pendingWakeCount(parseSessionEntries(fs.readFileSync(sessionFile, "utf8")) as SessionEntry[], teammateId);
 		if (pending === 0) return [];
 		return [pending === 1
 			? `Removed ${name}. 1 pending wake stays with its session and fires when the session is opened again.`
@@ -1660,7 +1659,7 @@ function runningRemovalRefusal(team: TeamState, teammate: TeammateState, queued:
 }
 
 /** Block later delivery until selected children have exited and their membership is gone. */
-function removeFromRunningTeam(team: TeamState, teammates: TeammateState[]): Promise<void> {
+function removeFromRunningTeam(team: TeamState, teammates: TeammateState[]): Promise<{ pendingWakes?: string[] }> {
 	for (const teammate of teammates) {
 		const refusal = runningRemovalRefusal(team, teammate, teammate.pendingTurnDeliveries > 0);
 		if (refusal) refuseRemoval(refusal);
@@ -1673,14 +1672,16 @@ function removeFromRunningTeam(team: TeamState, teammates: TeammateState[]): Pro
 		const stopped = await Promise.all(teammates.map((teammate) => teammate.transport === "herdr" || stopRpcTeammate(teammate, 10_000)));
 		const unconfirmed = stopped.indexOf(false);
 		if (unconfirmed !== -1) refuseRemoval(unconfirmedStop(teammates[unconfirmed].name));
+		const pendingWakes = pendingWakesField(teammates.map((teammate) => ({ ...teammateReference(teammate), sessionFile: teammate.sessionFile! })));
 		const removed = new Set(teammates.map(({ name }) => name));
 		persistActiveTeamManifest(team, removed);
 		for (const name of removed) {
 			team.members.delete(name);
 			team.statuses.delete(name);
 		}
+		return pendingWakes;
 	});
-	const settled = removal.catch(() => undefined).finally(() => { team.removal = undefined; });
+	const settled = removal.then(() => undefined, () => undefined).finally(() => { team.removal = undefined; });
 	team.removal = settled;
 	for (const teammate of teammates) teammate.deliveryQueue = settled;
 	return removal;
@@ -1708,11 +1709,12 @@ function removeFromDormantTeam(current: TeamManifest, identifiers: string[]): Re
 	for (const member of selected) {
 		if (member.showOnHerdrPane || member.live) refuseRemoval(unconfirmedStop(member.name));
 	}
+	const removed = selected.map(({ name, teammateId, sessionFile }) => ({ name, teammateId, sessionFile }));
+	const pendingWakes = pendingWakesField(removed);
 	const kept = (name: string): boolean => !selected.some((member) => member.name === name);
 	const members = current.members.filter(({ name }) => kept(name));
 	writeTeamManifest({ ...current, members, interrupted: keepInterrupted(current.interrupted, kept), updatedAt: new Date().toISOString() });
-	const removed = selected.map(({ name, teammateId, sessionFile }) => ({ name, teammateId, sessionFile }));
-	return toolResult({ ...teamIdentity(current), removed, teammates: members.map(({ name, teammateId, live, active }) => ({ name, teammateId, live, active })), ...pendingWakesField(removed), instruction: removalInstruction });
+	return toolResult({ ...teamIdentity(current), removed, teammates: members.map(({ name, teammateId, live, active }) => ({ name, teammateId, live, active })), ...pendingWakes, instruction: removalInstruction });
 }
 
 function restoreTeamState(owner: symbol, ownerPi: ExtensionAPI, workingChanged: () => void, parentPiCommand: string[], manifest: TeamManifest, lease: TeamLease): TeamState {
@@ -2425,9 +2427,9 @@ export default function (pi: ExtensionAPI) {
 				signal?.throwIfAborted();
 				const members = [...team.members.values()].map((teammate) => ({ ...teammateReference(teammate), teammate }));
 				const selected = resolveTeammates(members, params.teammates).map(({ teammate }) => teammate);
-				await removeFromRunningTeam(team, selected);
+				const pendingWakes = await removeFromRunningTeam(team, selected);
 				const removed = selected.map((teammate) => ({ ...teammateReference(teammate), sessionFile: teammate.sessionFile! }));
-				return toolResult({ ...teamIdentity(team), removed, teammates: [...team.members.values()].map(teammateSummary), status: formatStatus(team), ...pendingWakesField(removed), instruction: removalInstruction });
+				return toolResult({ ...teamIdentity(team), removed, teammates: [...team.members.values()].map(teammateSummary), status: formatStatus(team), ...pendingWakes, instruction: removalInstruction });
 			},
 		}),
 	);
