@@ -79,7 +79,7 @@ function startHarness() {
 	const context = {
 		cwd: directory, scopedModels: [], getContextUsage: () => ({ tokens: 0, contextWindow: 32000, percent: 0 }),
 		modelRegistry: { getAvailable: () => [{ provider: "local-self", id: "probe" }], find: () => undefined },
-		sessionManager: { getCwd: () => directory, getSessionId: () => "self-delivery-main", getSessionFile: () => path.join(directory, "main.jsonl") },
+		sessionManager: { getCwd: () => directory, getSessionId: () => "self-delivery-main", getSessionFile: () => path.join(directory, "main.jsonl"), getEntries: () => [] },
 	};
 	const api = {
 		on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {

@@ -227,7 +227,7 @@ Kept minimal:
 | | With team | `team_send_message` |
 | | On team | `team_status`, `team_log` |
 | | On everyone | `get_context_window_usage` |
-| | On self | `schedule_wake`, `list_wakes`, `cancel_wakes` |
+| | On self | `schedule_wake`, `wake_when`, `list_wakes`, `cancel_wakes` |
 | **Managing teammate** | On self and own teams | Same tools as the main agent |
 | | With parent team | `team_send_message`, `team_status`, `send_main_message` |
 | **Teammates** | With team | `team_send_message` |
@@ -253,7 +253,7 @@ Existing teammates can be selected by name or Pi session ID in the same input fi
 
 [Pi Wake](https://github.com/giladbarnea/pi-wake) provides the wake tools; no separate install is needed. Saved reminders keep their IDs and still fire after `/reload` or restart. An overdue wake fires on start and says how late it is. In fullscreen the newest 256 rows can show a live countdown or elapsed time (`for 11:15am · in 25m`, then `15m ago`); past 30 days only the due time remains. Cancelled wakes keep their fixed due time, and wakes this session cannot reach are marked `unavailable`.
 
-`list_wakes` shows pending wakes with their IDs, slugs and times. `cancel_wakes` cancels them by ID or slug, or every pending one with `all: true`. If you also load standalone Pi Wake, update both packages together or remove the extra copy before reloading.
+`list_wakes` shows pending wakes with their IDs, slugs and times. `cancel_wakes` cancels them by ID or slug, or every pending one with `all: true`. `wake_when` wakes the session when a shell command exits, stops sending heartbeats, or times out; see [Pi Wake's README](https://github.com/giladbarnea/pi-wake#waking-when-a-command-ends) for its requirements. If you also load standalone Pi Wake, update both packages together or remove the extra copy before reloading.
 
 Spawn, resume, and add return the complete roster. Results distinguish a live runtime from active work, including work that was already underway before the call.
 

@@ -38,7 +38,7 @@ const shutdownHandlers: Array<() => Promise<void>> = [];
 const notices: string[] = [];
 const context = {
 	cwd: directory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local-group", id: "probe" }], find: () => undefined },
-	sessionManager: { getCwd: () => directory, getSessionId: () => "group-signal-main", getSessionFile: () => path.join(directory, "main.jsonl") },
+	sessionManager: { getCwd: () => directory, getSessionId: () => "group-signal-main", getSessionFile: () => path.join(directory, "main.jsonl"), getEntries: () => [] },
 };
 const api = {
 	on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {

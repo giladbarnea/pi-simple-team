@@ -113,7 +113,7 @@ async function startPaneTeam(response: "immediate" | "slow") {
 	const notices: string[] = [];
 	const context = {
 		cwd: directory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local-pane", id: "probe" }], find: () => undefined },
-		sessionManager: { getCwd: () => directory, getSessionId: () => "pane-main", getSessionFile: () => path.join(directory, "main.jsonl") },
+		sessionManager: { getCwd: () => directory, getSessionId: () => "pane-main", getSessionFile: () => path.join(directory, "main.jsonl"), getEntries: () => [] },
 	};
 	const api = {
 		on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {

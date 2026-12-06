@@ -117,6 +117,7 @@ describe("recursive team oversight", () => {
 				[
 					"get_context_window_usage",
 					"schedule_wake",
+					"wake_when",
 					"list_wakes",
 					"cancel_wakes",
 					"team_add_teammates",

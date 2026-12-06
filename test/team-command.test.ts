@@ -79,7 +79,7 @@ class TeamCommandHost {
 			ui,
 			scopedModels: [],
 			modelRegistry,
-			sessionManager: { getSessionFile: () => "/tmp/pi-simple-team-test-session.jsonl" },
+			sessionManager: { getSessionFile: () => "/tmp/pi-simple-team-test-session.jsonl", getSessionId: () => "team-command-test-session", getEntries: () => [] },
 		} as unknown as ExtensionCommandContext;
 
 		const api = {
