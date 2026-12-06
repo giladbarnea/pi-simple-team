@@ -33,6 +33,7 @@ const fakeMainContext = {
 		getCwd: () => process.cwd(),
 		getSessionFile: () => fakeMainSessionFile,
 		getSessionId: () => "fake-main-session-id",
+		getEntries: () => [],
 	},
 };
 
@@ -863,6 +864,7 @@ async function startChildRuntimeForTest(failingLifecycleEvents: number, lifeline
 		sessionManager: {
 			getBranch: () => [],
 			getSessionId: () => "visible-child-test-session-id",
+			getEntries: () => [],
 			getSessionFile: () => "/tmp/visible-child-test-session.jsonl",
 		},
 	});
@@ -918,6 +920,7 @@ describe("unified child runtime", () => {
 				sessionManager: {
 					getBranch: () => [],
 					getSessionId: () => "forked-child-session-id",
+					getEntries: () => [],
 					getSessionFile: () => "/tmp/forked-child-session.jsonl",
 				},
 			});

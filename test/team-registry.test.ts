@@ -102,6 +102,7 @@ function makeContext(sessionId: string, projectDirectory: string, modelRegistry 
 			getSessionFile: () => path.join(projectDirectory, `${sessionId}.jsonl`),
 			getSessionId: () => sessionId,
 			getBranch: () => [],
+			getEntries: () => [],
 		},
 	} as unknown as ExtensionContext;
 }

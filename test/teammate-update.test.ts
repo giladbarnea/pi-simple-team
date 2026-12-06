@@ -79,7 +79,7 @@ async function startMain(directory: string, herdr = false) {
 	let mainSessionId: string | undefined = "update-main";
 	const context = {
 		cwd: projectDirectory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local", id: "a" }, { provider: "local", id: "b" }] },
-		sessionManager: { getCwd: () => projectDirectory, getSessionId: () => mainSessionId, getSessionFile: () => path.join(directory, "main.jsonl") },
+		sessionManager: { getCwd: () => projectDirectory, getSessionId: () => mainSessionId, getSessionFile: () => path.join(directory, "main.jsonl"), getEntries: () => [] },
 	};
 	const loadMain = async (): Promise<void> => {
 		const starts: Array<Promise<void>> = [];

@@ -80,7 +80,7 @@ async function startTeammate(directory: string, discoveredExtensions: string[], 
 	const shutdownHandlers: Array<() => Promise<void>> = [];
 	const context = {
 		cwd: projectDirectory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local-inheritance", id: "probe" }] },
-		sessionManager: { getCwd: () => projectDirectory, getSessionId: () => "inheritance-main", getSessionFile: () => path.join(directory, "main.jsonl") },
+		sessionManager: { getCwd: () => projectDirectory, getSessionId: () => "inheritance-main", getSessionFile: () => path.join(directory, "main.jsonl"), getEntries: () => [] },
 	};
 	const api = {
 		on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {

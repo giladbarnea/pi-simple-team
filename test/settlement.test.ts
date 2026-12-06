@@ -79,7 +79,7 @@ async function startTeam(scenario: Scenario, startIdle = false, options: { autom
 	const mainMessages: JsonRecord[] = [];
 	const context = {
 		cwd: directory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local-settlement", id: "probe" }, { provider: "local-settlement", id: "thinker" }], find: () => undefined },
-		sessionManager: { getCwd: () => directory, getSessionId: () => `settlement-${scenario}`, getSessionFile: () => options.parentSessionFile ?? path.join(directory, "main.jsonl") },
+		sessionManager: { getCwd: () => directory, getSessionId: () => `settlement-${scenario}`, getSessionFile: () => options.parentSessionFile ?? path.join(directory, "main.jsonl"), getEntries: () => [] },
 	};
 	const api = {
 		on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {
