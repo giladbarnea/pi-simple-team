@@ -180,6 +180,22 @@ async function withWakeIn(sessionFile: string, use: (execute: (name: string, par
 	}
 }
 
+/** Opens a removed teammate's session in a fresh real Pi with this checkout loaded, as a user would with `pi --session`, and stops it after `use`. */
+async function withSessionOpened(main: Main, directory: string, sessionFile: string, use: () => Promise<void>): Promise<void> {
+	const child = Bun.spawn([path.join(directory, "pi-launcher"), "--mode", "rpc", "--session", sessionFile, "-e", path.join(import.meta.dir, "..")], { cwd: main.projectDirectory, env: { ...process.env }, stdin: "pipe", stdout: "ignore", stderr: "pipe" });
+	const stderr = new Response(child.stderr).text();
+	try {
+		await use();
+	} catch (error) {
+		child.kill("SIGKILL");
+		throw new Error(`${(error as Error).message} Opened Pi stderr: ${(await stderr).slice(-2000)}`);
+	} finally {
+		child.kill("SIGTERM");
+		await Promise.race([child.exited, Bun.sleep(5_000).then(() => child.kill("SIGKILL"))]);
+		await child.exited;
+	}
+}
+
 /** A tiny extension file that registers one named tool. */
 function writeToolExtension(directory: string, toolName: string): string {
 	const file = path.join(directory, `${toolName}.ts`);
@@ -490,39 +506,78 @@ realPi("team_remove_teammates", () => {
 		});
 	});
 
-	test("refuses running and dormant sessions with pending reminders", async () => {
-		await withMain(async (main) => {
+	test("removes a running teammate with pending wakes, says so, and its wakes fire when its session is opened again", async () => {
+		await withMain(async (main, directory) => {
 			await main.spawn(false);
 			const { teammate } = (await finishFirstTurns(main)).get("x")!;
-			const now = new Date();
-			SessionManager.open(teammate.sessionFile).appendCustomEntry(reminderType, { sessionId: teammate.teammateId, id: "reminder-1", slug: "calm-otter", message: "Check the build.", armedAt: now.toISOString(), wakeAt: new Date(now.getTime() + 3_600_000).toISOString(), state: "pending" } satisfies ReminderRecord);
+			const now = Date.now();
+			const manager = SessionManager.open(teammate.sessionFile);
+			for (const [index, message] of ["Check the build.", "Check the deploy."].entries()) {
+				manager.appendCustomEntry(reminderType, { sessionId: teammate.teammateId, id: `reminder-${index + 1}`, slug: `calm-otter-${index + 1}`, message, armedAt: new Date(now).toISOString(), wakeAt: new Date(now + 1_000).toISOString(), state: "pending" } satisfies ReminderRecord);
+			}
 			const history = fs.readFileSync(teammate.sessionFile);
-			const reminderError = { message: 'Teammate "x" has 1 pending reminder. Ask it to cancel them with cancel_wakes, resuming it first if it is stopped, then remove it. Nothing was removed.' };
-			await assert.rejects(main.execute("team_remove_teammates", { teammates: ["x"] }), reminderError);
-			assert.equal((await main.listed()).live, true);
-			await main.execute("team_shutdown", { team: teamName });
-			assert.equal(savedTeam(main).members[0]!.live, false);
-			await assert.rejects(main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] }), reminderError);
-			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x"]);
+			const result = await main.execute("team_remove_teammates", { teammates: ["x"] });
+			assert.deepEqual(Object.keys(JSON.parse(result.content[0]!.text)), ["teamName", "teamId", "removed", "teammates", "status", "pendingWakes", "instruction"]);
+			assert.deepEqual(result.details.pendingWakes, ["Removed x. 2 pending wakes stay with its session and fire when the session is opened again."]);
+			assert.deepEqual(JSON.parse(result.content[0]!.text).pendingWakes, result.details.pendingWakes);
+			assert.equal(result.details.instruction, "Each removed teammate's conversation stays in its sessionFile. Remaining teammates are not told; message them if they relied on it.");
+			assert.deepEqual(await main.roster(), []);
 			assert.deepEqual(fs.readFileSync(teammate.sessionFile), history);
+			await withSessionOpened(main, directory, teammate.sessionFile, async () => {
+				for (const message of ["Check the build.", "Check the deploy."]) await main.waitFor(`the wake "${message}" to start a turn`, () => main.modelRequests.some((request) => conversationText(request).includes(message)));
+			});
+		});
+	}, 45_000);
+
+	test("removes a stopped teammate with a wake its own Pi Wake armed, says so, and the wake fires when its session is opened again", async () => {
+		await withMain(async (main, directory) => {
+			await main.spawn(false, [{ name: "x" }, { name: "y" }]);
+			const { teammate } = (await finishFirstTurns(main, ["x", "y"])).get("x")!;
+			await main.execute("team_shutdown", { team: teamName });
+			let wakeAt = "";
+			await withWakeIn(teammate.sessionFile, async (execute) => {
+				wakeAt = String((await execute("schedule_wake", { delayMinutes: 0.02, message: "Check the build." })).details.scheduledAt);
+			});
+			const history = fs.readFileSync(teammate.sessionFile);
+			const result = await main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] });
+			assert.deepEqual(Object.keys(JSON.parse(result.content[0]!.text)), ["teamName", "teamId", "removed", "teammates", "pendingWakes", "instruction"]);
+			assert.deepEqual(result.details.pendingWakes, ["Removed x. 1 pending wake stays with its session and fires when the session is opened again."]);
+			assert.deepEqual((result.details.removed as Array<{ name: string }>).map(({ name }) => name), ["x"]);
+			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["y"]);
+			assert.deepEqual(fs.readFileSync(teammate.sessionFile), history);
+			await Bun.sleep(Math.max(0, Date.parse(wakeAt) - Date.now() + 50));
+			await withSessionOpened(main, directory, teammate.sessionFile, async () => {
+				await main.waitFor("the overdue wake to start a turn", () => main.modelRequests.some((request) => /Scheduled wake [a-z]+-[a-z]+: .* late: [\s\S]*Check the build\./.test(conversationText(request))));
+			});
+		});
+	}, 45_000);
+
+	test("counts an unfinished wake_when check of a stopped teammate, and adds nothing when no wake is pending", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false, [{ name: "x" }, { name: "y" }]);
+			const records = await finishFirstTurns(main, ["x", "y"]);
+			await main.execute("team_shutdown", { team: teamName });
+			const { teammate } = records.get("x")!;
+			// Pi Wake's wake_when ledger record ("pi-wake-check"); its outcome wake was never requested.
+			SessionManager.open(teammate.sessionFile).appendCustomEntry("pi-wake-check", { sessionId: teammate.teammateId, id: "check-0000000a", slug: "quiet-heron", directory: path.join(main.agentDirectory, "pi-wake", "checks", teammate.teammateId, "check-0000000a"), command: "sleep 60", cwd: main.projectDirectory, timeoutMs: 60_000, launch: { bootId: "test-boot", elapsedMs: 0, wallMs: Date.now() } });
+			const removedX = await main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] });
+			assert.deepEqual(removedX.details.pendingWakes, ["Removed x. 1 pending wake stays with its session and fires when the session is opened again."]);
+			const removedY = await main.execute("team_remove_teammates", { team: teamName, teammates: ["y"] });
+			assert.equal("pendingWakes" in removedY.details, false);
+			assert.equal("pendingWakes" in JSON.parse(removedY.content[0]!.text), false);
 		});
 	});
 
-	test("refuses a stopped teammate with a wake its own Pi Wake armed, and removes it after Pi Wake cancels that wake", async () => {
+	test("completes a removal whose session file has a torn last line, counting the wakes Pi will load", async () => {
 		await withMain(async (main) => {
 			await main.spawn(false, [{ name: "x" }, { name: "y" }]);
 			const { teammate } = (await finishFirstTurns(main, ["x", "y"])).get("x")!;
 			await main.execute("team_shutdown", { team: teamName });
-			await withWakeIn(teammate.sessionFile, async (execute) => {
-				const armed = await execute("schedule_wake", { delayMinutes: 60, message: "Check the build." });
-				await assert.rejects(main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] }), {
-					message: 'Teammate "x" has 1 pending reminder. Ask it to cancel them with cancel_wakes, resuming it first if it is stopped, then remove it. Nothing was removed.',
-				});
-				assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["x", "y"]);
-				await execute("cancel_wakes", { reminders: [armed.details.slug as string] });
-			});
+			const now = Date.now();
+			SessionManager.open(teammate.sessionFile).appendCustomEntry(reminderType, { sessionId: teammate.teammateId, id: "reminder-1", slug: "calm-otter", message: "Check the build.", armedAt: new Date(now).toISOString(), wakeAt: new Date(now + 3_600_000).toISOString(), state: "pending" } satisfies ReminderRecord);
+			fs.appendFileSync(teammate.sessionFile, `{"type":"custom","customType":"${reminderType}","data":{"sessionId":"${teammate.teammateId}","id":"rem`);
 			const result = await main.execute("team_remove_teammates", { team: teamName, teammates: ["x"] });
-			assert.deepEqual((result.details.removed as Array<{ name: string }>).map(({ name }) => name), ["x"]);
+			assert.deepEqual(result.details.pendingWakes, ["Removed x. 1 pending wake stays with its session and fires when the session is opened again."]);
 			assert.deepEqual(savedTeam(main).members.map(({ name }) => name), ["y"]);
 		});
 	});

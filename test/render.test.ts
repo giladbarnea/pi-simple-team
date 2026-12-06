@@ -623,6 +623,45 @@ test("Team Remove names the removed teammate, not the remaining roster", () => {
 	const lines = result.render(110).map(stripAnsi);
 	expect(lines[0]).toEndWith(`Team Remove review${g.dot}1 teammate removed`);
 	expect(lines[1]).toEndWith(`${g.tree.last}scout`);
+	expect(lines).toHaveLength(2);
+});
+
+describe("Team Remove pending-wakes notes", () => {
+	const pendingWakes = ["Removed scout. 2 pending wakes stay with its session and fire when the session is opened again.", "Removed critic. 1 pending wake stays with its session and fires when the session is opened again."];
+	const render = (width: number, notes = pendingWakes) => renderTeamToolResult("team_remove_teammates", { details: { teamName: "review", removed: [{ name: "scout" }, { name: "critic" }], teammates: [], pendingWakes: notes } }, { expanded: false }, identityTheme, { args: { teammates: ["scout", "critic"] } }).render(width).map(stripAnsi);
+	const indent = " ".repeat(visibleLength(stripAnsi(render(80)[1]!)) - "scout · critic".length);
+
+	test("wrap onto indented continuation lines in the collapsed row at 80 columns, keeping the other rows", () => {
+		const lines = render(80);
+		expect(lines[0]).toEndWith(`Team Remove review${g.dot}2 teammates removed`);
+		expect(lines[1]).toEndWith(`${g.tree.last}scout${g.dot}critic`);
+		expect(lines.slice(2)).toEqual([
+			`${indent}Removed scout. 2 pending wakes stay with its session and fire when the`,
+			`${indent}session is opened again.`,
+			`${indent}Removed critic. 1 pending wake stays with its session and fires when the`,
+			`${indent}session is opened again.`,
+		]);
+	});
+
+	for (const width of [40, 24]) {
+		test(`stay within ${width} columns, splitting only between words`, () => {
+			const lines = render(width);
+			for (const line of lines) expect(visibleLength(line)).toBeLessThanOrEqual(stableRenderWidth(width));
+			expect(lines[0]).toEndWith(g.ellipsis);
+			const noteLines = lines.slice(2);
+			for (const line of noteLines) expect(line.startsWith(indent)).toBe(true);
+			const words = noteLines.flatMap((line) => line.trim().split(" "));
+			expect(words.join(" ")).toBe(pendingWakes.join(" "));
+		});
+	}
+
+	test("split a word only when it is longer than the line", () => {
+		const word = "x".repeat(40);
+		const lines = render(30, [`Removed ${word}. 1 pending wake stays.`]).slice(2);
+		for (const line of lines) expect(visibleLength(line)).toBeLessThanOrEqual(stableRenderWidth(30));
+		expect(lines.some((line) => /^ *x+$/.test(line))).toBe(true);
+		expect(lines.join("").replaceAll(" ", "")).toBe(`Removed ${word}. 1 pending wake stays.`.replaceAll(" ", ""));
+	});
 });
 
 describe("teamShutdownLines", () => {

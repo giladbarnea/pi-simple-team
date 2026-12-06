@@ -75,7 +75,10 @@ type FactTeamLine = { prefix: string; row: FactRow; table: FactTable };
 type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string };
 type StatusPreview = (text: string, width: number) => string;
 
-export type TeamLine = string | { prefix: string; text: string } | RightAlignedTeamLine | MarkdownTeamLine | FactTeamLine;
+/** A note that wraps under its prefix even in the collapsed view, because clipping would cut off its meaning. */
+type NoteTeamLine = { prefix: string; text: string; wrapsCollapsed: true };
+
+export type TeamLine = string | { prefix: string; text: string } | RightAlignedTeamLine | MarkdownTeamLine | FactTeamLine | NoteTeamLine;
 
 function isRightAlignedTeamLine(line: TeamLine): line is RightAlignedTeamLine {
 	return typeof line !== "string" && "right" in line;
@@ -87,6 +90,10 @@ function isMarkdownTeamLine(line: TeamLine): line is MarkdownTeamLine {
 
 function isFactTeamLine(line: TeamLine): line is FactTeamLine {
 	return typeof line !== "string" && "table" in line;
+}
+
+function isNoteTeamLine(line: TeamLine): line is NoteTeamLine {
+	return typeof line !== "string" && "wrapsCollapsed" in line;
 }
 
 export function teamLineText(line: TeamLine): string {
@@ -152,7 +159,7 @@ export class TeamLines {
 		if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
 		const targetWidth = Math.max(1, stableRenderWidth(width));
 		this.cachedLines = this.mode === "clip"
-			? clipTeamLines(this.lines, targetWidth)
+			? this.lines.flatMap((line) => (isNoteTeamLine(line) ? wrapTeamLine(line, targetWidth) : clipTeamLines([line], targetWidth)))
 			: this.lines.flatMap((line) => wrapTeamLine(line, targetWidth)).map((line) => clipToWidth(line, targetWidth));
 		this.cachedWidth = width;
 		return this.cachedLines;
@@ -879,7 +886,8 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 		return teamUpdateLines(theme, String(details.teamName), details.teammates as UpdatedMemberView[], roster);
 	}
 	if (tool === "team_remove_teammates") {
-		return departedTeammateLines(theme, "Team Remove", "removed", String(details.teamName), details.removed as AgentContextView[], roster);
+		const notes = ((details.pendingWakes ?? []) as string[]).map((note): NoteTeamLine => ({ prefix: treeStem(theme, "└"), text: theme.fg("muted", note), wrapsCollapsed: true }));
+		return [...departedTeammateLines(theme, "Team Remove", "removed", String(details.teamName), details.removed as AgentContextView[], roster), ...notes];
 	}
 	if (tool === "team_add_teammates") {
 		const memberCount = Object.keys((details.status ?? {}) as Record<string, unknown>).length;
