@@ -422,10 +422,10 @@ export function teamShutdownLines(theme: ThemeLike, team: string, teammates: Age
 	return departedTeammateLines(theme, "Team Shutdown", "stopped", team, teammates, roster);
 }
 
-function departedTeammateLines(theme: ThemeLike, label: string, outcome: string, team: string, teammates: AgentContextView[], roster: string[]): string[] {
+function departedTeammateLines(theme: ThemeLike, label: string, outcome: string, team: string, teammates: AgentContextView[], roster: string[], notes: string[] = []): string[] {
 	const header = headerLine(theme, label, theme.fg("accent", team), [theme.fg("muted", `${plural(teammates.length, "teammate")} ${outcome}`)]);
 	if (teammates.length === 0) return [header];
-	return [header, `${treeConnector(theme, "└")}${agentsWithContext(theme, teammates, roster, glyphs().dot)}`];
+	return [header, `${treeConnector(theme, "└")}${agentsWithContext(theme, teammates, roster, glyphs().dot)}`, ...notes.map((note) => `${treeStem(theme, "└")}${theme.fg("muted", note)}`)];
 }
 
 type LogIcon = "chevron" | "arrow" | "bullet" | "diamond" | "warn" | "fail";
@@ -879,7 +879,7 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 		return teamUpdateLines(theme, String(details.teamName), details.teammates as UpdatedMemberView[], roster);
 	}
 	if (tool === "team_remove_teammates") {
-		return departedTeammateLines(theme, "Team Remove", "removed", String(details.teamName), details.removed as AgentContextView[], roster);
+		return departedTeammateLines(theme, "Team Remove", "removed", String(details.teamName), details.removed as AgentContextView[], roster, (details.pendingWakes ?? []) as string[]);
 	}
 	if (tool === "team_add_teammates") {
 		const memberCount = Object.keys((details.status ?? {}) as Record<string, unknown>).length;

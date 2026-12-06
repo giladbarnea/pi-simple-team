@@ -623,6 +623,14 @@ test("Team Remove names the removed teammate, not the remaining roster", () => {
 	const lines = result.render(110).map(stripAnsi);
 	expect(lines[0]).toEndWith(`Team Remove review${g.dot}1 teammate removed`);
 	expect(lines[1]).toEndWith(`${g.tree.last}scout`);
+	expect(lines).toHaveLength(2);
+});
+
+test("Team Remove shows each pending-wakes sentence under the removed teammates", () => {
+	const pendingWakes = ["Removed scout. 2 pending wakes stay with its session and fire when the session is opened again.", "Removed critic. 1 pending wake stays with its session and fires when the session is opened again."];
+	const result = renderTeamToolResult("team_remove_teammates", { details: { teamName: "review", removed: [{ name: "scout" }, { name: "critic" }], teammates: [], pendingWakes } }, { expanded: false }, identityTheme, { args: { teammates: ["scout", "critic"] } });
+	const lines = result.render(140).map(stripAnsi);
+	expect(lines.slice(2).map((line) => line.trim())).toEqual(pendingWakes);
 });
 
 describe("teamShutdownLines", () => {

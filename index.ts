@@ -14,7 +14,7 @@ import { useModelNames } from "./model-names.ts";
 import { formatModelReference, formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
 import { validatePiCliArgs, type ValidatedPiCliArgs } from "./pi-cli-args.ts";
 import { registerReminders } from "@giladbarnea/pi-wake";
-import { latestReminderRecords } from "@giladbarnea/pi-wake/records";
+import { pendingWakeCount } from "@giladbarnea/pi-wake/records";
 import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
 import { composeReattachmentMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
@@ -1634,12 +1634,18 @@ function unconfirmedStop(name: string): string {
 	return `Could not confirm that teammate "${name}" stopped.`;
 }
 
-function reminderRemovalRefusal({ name, teammateId, sessionFile }: RemovedTeammate): string | undefined {
-	if (!fs.existsSync(sessionFile)) return undefined;
-	const entries = fs.readFileSync(sessionFile, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as SessionEntry);
-	const pending = [...latestReminderRecords(entries, teammateId).values()].filter(({ state }) => state === "pending").length;
-	if (pending === 0) return undefined;
-	return `Teammate "${name}" has ${pending} pending reminder${pending === 1 ? "" : "s"}. Ask it to cancel them with cancel_wakes, resuming it first if it is stopped, then remove it.`;
+/** One sentence per removed teammate whose session still owes wakes; they fire when that session is opened again. Absent when none does. */
+function pendingWakesField(removed: RemovedTeammate[]): { pendingWakes?: string[] } {
+	const pendingWakes = removed.flatMap(({ name, teammateId, sessionFile }) => {
+		if (!fs.existsSync(sessionFile)) return [];
+		const entries = fs.readFileSync(sessionFile, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as SessionEntry);
+		const pending = pendingWakeCount(entries, teammateId);
+		if (pending === 0) return [];
+		return [pending === 1
+			? `Removed ${name}. 1 pending wake stays with its session and fires when the session is opened again.`
+			: `Removed ${name}. ${pending} pending wakes stay with its session and fire when the session is opened again.`];
+	});
+	return pendingWakes.length > 0 ? { pendingWakes } : {};
 }
 
 function runningRemovalRefusal(team: TeamState, teammate: TeammateState, queued: boolean): string | undefined {
@@ -1650,7 +1656,7 @@ function runningRemovalRefusal(team: TeamState, teammate: TeammateState, queued:
 	const runningTeams = activeManagedTeams(team, teammate);
 	if (runningTeams.length > 0) return `Teammate "${name}" manages running teams: ${runningTeams.map((manifest) => `"${manifest.name}" (team ID: ${manifest.id})`).join(", ")}. Ask it to shut them down, then remove it.`;
 	if (team.stopping || (teammate.transport === "herdr" && (!processRecord?.lifeline?.destroyed || processRecord.stopRequested))) return unconfirmedStop(name);
-	return reminderRemovalRefusal({ name, teammateId: teammate.sessionId, sessionFile: teammate.sessionFile });
+	return undefined;
 }
 
 /** Block later delivery until selected children have exited and their membership is gone. */
@@ -1700,14 +1706,13 @@ function removeFromDormantTeam(current: TeamManifest, identifiers: string[]): Re
 	if (pending) refuseRemoval(pending);
 	const selected = resolveTeammates(current.members, identifiers);
 	for (const member of selected) {
-		const refusal = member.showOnHerdrPane || member.live ? unconfirmedStop(member.name) : reminderRemovalRefusal(member);
-		if (refusal) refuseRemoval(refusal);
+		if (member.showOnHerdrPane || member.live) refuseRemoval(unconfirmedStop(member.name));
 	}
 	const kept = (name: string): boolean => !selected.some((member) => member.name === name);
 	const members = current.members.filter(({ name }) => kept(name));
 	writeTeamManifest({ ...current, members, interrupted: keepInterrupted(current.interrupted, kept), updatedAt: new Date().toISOString() });
 	const removed = selected.map(({ name, teammateId, sessionFile }) => ({ name, teammateId, sessionFile }));
-	return toolResult({ ...teamIdentity(current), removed, teammates: members.map(({ name, teammateId, live, active }) => ({ name, teammateId, live, active })), instruction: removalInstruction });
+	return toolResult({ ...teamIdentity(current), removed, teammates: members.map(({ name, teammateId, live, active }) => ({ name, teammateId, live, active })), ...pendingWakesField(removed), instruction: removalInstruction });
 }
 
 function restoreTeamState(owner: symbol, ownerPi: ExtensionAPI, workingChanged: () => void, parentPiCommand: string[], manifest: TeamManifest, lease: TeamLease): TeamState {
@@ -2390,7 +2395,7 @@ export default function (pi: ExtensionAPI) {
 		defineTool({
 			name: "team_remove_teammates",
 			label: "Team Remove",
-			description: "Remove teammates from a team you own, running or stopped. A removed teammate's conversation stays in its Pi session file, but the team can no longer message or resume it. An idle background teammate is stopped first. The call removes no one while a selected teammate is working or has queued messages, runs in a Herdr pane, is still starting, manages running teams, or has pending reminders; the error says what to do first.",
+			description: "Remove teammates from a team you own, running or stopped. A removed teammate's conversation stays in its Pi session file, but the team can no longer message or resume it. An idle background teammate is stopped first. The call removes no one while a selected teammate is working or has queued messages, runs in a Herdr pane, is still starting, or manages running teams; the error says what to do first.",
 			renderShell: "self",
 			renderCall: (args, theme, context) => renderTeamToolCall("team_remove_teammates", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_remove_teammates", result, options, theme, context, undefined, sessionTeammateRoster),
@@ -2422,7 +2427,7 @@ export default function (pi: ExtensionAPI) {
 				const selected = resolveTeammates(members, params.teammates).map(({ teammate }) => teammate);
 				await removeFromRunningTeam(team, selected);
 				const removed = selected.map((teammate) => ({ ...teammateReference(teammate), sessionFile: teammate.sessionFile! }));
-				return toolResult({ ...teamIdentity(team), removed, teammates: [...team.members.values()].map(teammateSummary), status: formatStatus(team), instruction: removalInstruction });
+				return toolResult({ ...teamIdentity(team), removed, teammates: [...team.members.values()].map(teammateSummary), status: formatStatus(team), ...pendingWakesField(removed), instruction: removalInstruction });
 			},
 		}),
 	);
