@@ -65,9 +65,13 @@ export class ZoomViewport {
 		this.reveal();
 	}
 
-	select(target: ZoomTarget): void {
+	select(target: ZoomTarget, first: ZoomTarget, last: ZoomTarget): void {
 		this.selected = target;
-		this.reveal();
+		const start = this.find(first)?.start;
+		const final = this.find(last);
+		const end = final && final.start + final.height;
+		if (start === undefined || end === undefined || end - start > this.height) return this.reveal(true);
+		this.revealRange(start, end);
 	}
 
 	reveal(details = false): void {
@@ -75,7 +79,12 @@ export class ZoomViewport {
 		const block = this.find(this.selected);
 		if (!block || this.height <= 0) return;
 		const end = block.start + Math.min(this.height, block.height, details ? Infinity : 2);
-		this.offset = this.clamp(Math.min(block.start, Math.max(this.offset, end - this.height)));
+		this.revealRange(block.start, end);
+	}
+
+	private revealRange(start: number, end: number): void {
+		this.detached = false;
+		this.offset = this.clamp(Math.min(start, Math.max(this.offset, end - this.height)));
 	}
 
 	scroll(delta: number): void {

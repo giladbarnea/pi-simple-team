@@ -5,7 +5,7 @@ import { foldLogEntries, layoutLogRows, logBodyParts, teamMessageHeader, type Te
 import { glyphs } from "./render-support/glyphs.ts";
 import { limitMessageRows, messageBodyLines, type MessageLine, type PreviewMarkdown } from "./team-preview.ts";
 import type { TeamSnapshot } from "./team-ui.ts";
-import type { TeamLogEntry, TeamLogKind } from "./teamlog.ts";
+import { nextLogRowTimeChange, type TeamLogEntry, type TeamLogKind } from "./teamlog.ts";
 import { ZoomViewport, type ZoomBlock, type ZoomTarget } from "./team-viewport.ts";
 import { RetainedText, sanitizeLogText, toolSections, type Section, type SectionPart } from "./team-zoom-text.ts";
 
@@ -36,7 +36,8 @@ interface ZoomLayout {
 	team: TeamSnapshot;
 	width: number;
 	height: number;
-	minute: number;
+	checkedAt: number;
+	refreshAt: number;
 	roster: string;
 }
 
@@ -113,8 +114,8 @@ export class TeamZoom {
 		const layout = this.layout;
 		this.layout = undefined;
 		if (layout) this.updateLayout(layout.team, layout.width, layout.height);
-		if (focus) this.viewport.select(focus);
-		this.viewport.reveal(true);
+		if (focus) this.viewport.select(focus, { sequence, part: "row" }, { sequence, part: "output" });
+		else this.viewport.reveal(true);
 	}
 
 	private openRow(sequence: number): ZoomTarget | undefined {
@@ -131,18 +132,22 @@ export class TeamZoom {
 		const previous = this.feed;
 		const entries = team.log;
 		const now = Date.now();
-		const minute = Math.floor(now / 60_000);
 		const roster = team.roster.join("\0");
 		// The retained log only appends/evicts immutable entries, even when a snapshot copies its array.
 		const changed = !previous || previous.length !== entries.length || previous.first !== entries[0] || previous.last !== entries.at(-1);
 		if (changed) this.updateFeed(entries);
 		const layout = this.layout;
-		if (!changed && layout?.width === width && layout.height === height && layout.minute === minute && layout.roster === roster) return;
+		if (!changed && layout?.width === width && layout.height === height && layout.roster === roster
+			&& now >= layout.checkedAt && now < layout.refreshAt) return;
 		const feed = this.feed!;
 		const blocks = this.widget === "log" ? layoutLogRows(feed.actions, now).flatMap((row) => this.logBlocks(row, team.roster, width))
 			: this.messageBlocks(feed.messages, team.roster, width, height);
 		this.viewport.setBlocks(blocks, height);
-		this.layout = { team, width, height, minute, roster };
+		const midnight = new Date(now).setHours(24, 0, 0, 0);
+		const refreshAt = this.widget === "log"
+			? Math.min(midnight, ...feed.actions.map((action) => nextLogRowTimeChange(action.epochMilliseconds, now)))
+			: (Math.floor(now / 60_000) + 1) * 60_000;
+		this.layout = { team, width, height, checkedAt: now, refreshAt, roster };
 	}
 
 	private updateFeed(entries: TeamLogEntry[]): void {
@@ -203,7 +208,7 @@ export class TeamZoom {
 		const indent = " ".repeat(SECTION_STYLE.contentIndent);
 		const lines = retained.wrap(Math.max(1, width - 2 - indent.length));
 		const preview = full ? { lines, hidden: 0, omissionIndex: -1 } : retained.preview(lines);
-		const annotations = [section.annotation, retained.lineCount && `${retained.lineCount} lines`,
+		const annotations = [section.annotation, retained.lineCount && `${retained.lineCount} line${retained.lineCount === 1 ? "" : "s"}`,
 			full && retained.lineCount && "Full retained text"].filter(Boolean).join(" · ");
 		return {
 			target: { sequence, part },
@@ -213,7 +218,7 @@ export class TeamZoom {
 				const firstBodyLine = Math.max(0, start - 1);
 				const body = preview.lines.slice(firstBodyLine, end - 1).map((line, index) => {
 					const text = index + firstBodyLine === preview.omissionIndex
-						? this.theme.fg("muted", `… ${preview.hidden} lines hidden · Enter shows all`)
+						? this.theme.fg("muted", `… ${preview.hidden} rows hidden · Enter shows all`)
 						: this.theme.fg(section.tone === "text" && !selected && !section.syntax ? "muted" : section.tone, line);
 					return `${bar}${indent}${text}`;
 				});

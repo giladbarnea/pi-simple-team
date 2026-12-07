@@ -268,6 +268,52 @@ describe("/team zoom selection and disclosure", () => {
 		});
 	});
 
+	test("reveals both previews when Enter opens the newest call at the bottom of a full viewport", async () => {
+		const [start, end] = codeModeRun(61, [Array.from({ length: 20 }, (_, index) => `output-${index}`).join("\n")]);
+		start!.details!.args = { code: Array.from({ length: 20 }, (_, index) => `// input-${index}`).join("\n") };
+		const snapshot = liveSnapshot([...updates(60), start!, end!]);
+		await withZoom(() => snapshot, (component) => {
+			openZoomedLog(component);
+			const frame = (): string => component.render(100).join("\n");
+			expectSelected(frame(), /#61 /);
+			component.handleInput?.(enter);
+			const opened = frame();
+			expectSelected(opened, /Input · JavaScript/);
+			assert.match(stripVTControlCharacters(opened), /#61 [\s\S]*Input ·[\s\S]*input-0[\s\S]*input-19[\s\S]*Output ·[\s\S]*output-0[\s\S]*output-19/);
+		}, 30);
+	});
+
+	test("labels a single source line separately from the wrapped display rows it hides", async () => {
+		const [start, end] = codeModeRun(1, ["short output"]);
+		start!.details!.args = { code: "X".repeat(1000) };
+		const snapshot = liveSnapshot([start!, end!]);
+		await withZoom(() => snapshot, (component) => {
+			openZoomedLog(component);
+			component.handleInput?.(enter);
+			const opened = stripVTControlCharacters(component.render(109).join("\n"));
+			assert.match(opened, /Input · JavaScript · 1 line\s/);
+			assert.match(opened, /… 6 rows hidden · Enter shows all/, "The 1,000 columns occupy ten display rows at this width; four are kept.");
+			assert.match(opened, /Output · 1 line\s/);
+		});
+	});
+
+	test("refreshes Log relative times at the row's own age boundary without a new event", async () => {
+		const timestamp = Date.parse("2026-12-03T09:10:20Z");
+		const snapshot = liveSnapshot([logEntry({ sequence: 1, kind: "stderr", summary: "age probe", epochMilliseconds: timestamp })]);
+		setSystemTime(new Date(timestamp + 59_999));
+		try {
+			await withZoom(() => snapshot, (component) => {
+				openZoomedLog(component);
+				const frame = (): string => stripVTControlCharacters(component.render(100).join("\n"));
+				assert.match(frame(), /#1 now /);
+				setSystemTime(new Date(timestamp + 60_000));
+				assert.match(frame(), /#1 1m /, "The time label must turn over within the same wall-clock minute.");
+			});
+		} finally {
+			setSystemTime();
+		}
+	});
+
 	test("Enter opens both previews with Input selected; Enter shows the hidden middle inline", async () => {
 		const [start, end] = codeModeRun(1, ["Script failed", "Error: refund ledger missing for order 1042"], true);
 		start!.details!.args = { code: Array.from({ length: 12 }, (_, index) => `// script-line-${String(index + 1).padStart(2, "0")}`).join("\n") };
@@ -278,7 +324,7 @@ describe("/team zoom selection and disclosure", () => {
 			component.handleInput?.(enter);
 			const opened = frame();
 			expectSelected(opened, /Input /);
-			assert.match(opened, /script-line-01[\s\S]*8 lines hidden[\s\S]*script-line-12/);
+			assert.match(opened, /script-line-01[\s\S]*8 rows hidden[\s\S]*script-line-12/);
 			assert.doesNotMatch(opened, /script-line-06/);
 			assert.match(opened, /Output[\s\S]*refund ledger missing/, "The old viewer's partial failure text remains readable.");
 			component.handleInput?.(enter);
