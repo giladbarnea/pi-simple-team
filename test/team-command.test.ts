@@ -196,9 +196,9 @@ function expectSelected(rendered: string, pattern: RegExp): void {
 	assert.match(stripVTControlCharacters(marked), pattern, `Expected a selected row matching ${pattern}. Got:\n${rendered}`);
 }
 
-async function withZoom(source: () => TeamSnapshot, drive: OverlayDriver, rows = 26): Promise<void> {
+async function withZoom(source: () => TeamSnapshot, drive: OverlayDriver, rows = 26, theme = zoomTheme): Promise<void> {
 	initTheme("dark");
-	const host = new TeamCommandHost(rows, undefined, zoomTheme);
+	const host = new TeamCommandHost(rows, undefined, theme);
 	try {
 		await host.openSnapshots(() => [source()], (component, settings) => {
 			drive(component, settings);
@@ -455,6 +455,98 @@ describe("/team zoom selection and disclosure", () => {
 			expectSelected(frame(), /sender-29\b/);
 		});
 	});
+});
+
+describe("/team zoom expanded calls (issues 74 and 75)", () => {
+	const ruleSgr = "\x1b[38;5;240m";
+	const ruleTheme = { ...zoomTheme, fg: (token: string, text: string): string => token === "borderMuted" ? `${ruleSgr}${text}\x1b[39m` : zoomTheme.fg(token, text) };
+	const script = (name: string): string => Array.from({ length: 12 }, (_, index) => `// ${name}-line-${String(index + 1).padStart(2, "0")}`).join("\n");
+	const recentCall = (sequence: number, code: string, output: string, teammate = "reviewer"): TeamLogEntry[] =>
+		codeModeRun(sequence, [output]).map((entry, index) => ({
+			...entry, teammate, epochMilliseconds: Date.now() - 90_000, details: index === 0 ? { ...entry.details, args: { code } } : entry.details,
+		}));
+	const plain = (lines: string[]): string[] => lines.map((line) => stripVTControlCharacters(line));
+
+	test("keeps two calls open, toggles each one's sections independently, and collapsing one leaves the other open", async () => {
+		const entries = [...recentCall(1, script("alpha"), "alpha result"), ...recentCall(3, script("beta"), "beta result", "builder")];
+		await withZoom(() => liveSnapshot(entries), (component) => {
+			openZoomedLog(component);
+			const frame = (): string => component.render(110).join("\n");
+			frame();
+			component.handleInput?.(enter);
+			component.handleInput?.(up);
+			component.handleInput?.(up);
+			component.handleInput?.(up);
+			expectSelected(frame(), /#1 /);
+			component.handleInput?.(enter);
+			const both = stripVTControlCharacters(frame());
+			assert.match(both, /alpha-line-01[\s\S]*⋯ 8 of 12 lines hidden[\s\S]*alpha result[\s\S]*beta-line-01[\s\S]*⋯ 8 of 12 lines hidden[\s\S]*beta result/);
+			for (const [key, expected] of [
+				[down, / output {2}alpha result/], [down, /#3 /], [down, / input {2}\/\/ beta-line-01/], [down, / output {2}beta result/],
+				[up, / input {2}\/\/ beta-line-01/],
+			] as const) {
+				component.handleInput?.(key);
+				expectSelected(frame(), expected);
+			}
+			component.handleInput?.(enter);
+			const betaFull = stripVTControlCharacters(frame());
+			assert.match(betaFull, /beta-line-06/, "Enter shows all of the selected section.");
+			assert.doesNotMatch(betaFull, /alpha-line-06/, "The other call's section stays folded.");
+			assert.equal(betaFull.match(/lines hidden/g)?.length, 1, "A fully shown section carries no count.");
+			for (let index = 0; index < 5; index++) component.handleInput?.(up);
+			expectSelected(frame(), /#1 /);
+			component.handleInput?.(enter);
+			const collapsed = stripVTControlCharacters(frame());
+			assert.doesNotMatch(collapsed, /input {2}\/\/ alpha-line-01|alpha result/);
+			assert.match(collapsed, /beta-line-01[\s\S]*beta-line-06[\s\S]*beta result/, "Collapsing one call keeps the other open and fully shown.");
+		}, 60);
+	});
+
+	test("rules start at the teammate-name column above Input and between Input and Output, and one blank row follows the call", async () => {
+		const entries = [...recentCall(1, "// first\n// second", "done"), ...recentCall(3, "// next", "next done", "builder")];
+		await withZoom(() => liveSnapshot(entries), (component) => {
+			openZoomedLog(component);
+			component.render(110);
+			component.handleInput?.(up);
+			component.handleInput?.(enter);
+			const styled = component.render(110);
+			const rows = plain(styled);
+			const header = rows.findIndex((row) => row.includes("#1 "));
+			const actor = rows[header]!.indexOf("reviewer");
+			const isRule = (index: number): boolean => /^[│ ]*$/.test(rows[index]!.slice(0, actor))
+				&& /^─{20,}/.test(rows[index]!.slice(actor)) && styled[index]!.includes(`${ruleSgr}─`);
+			assert.ok(isRule(header + 1), `Expected a rule from column ${actor} above Input. Got:\n${rows.join("\n")}`);
+			assert.equal(rows[header + 2]!.slice(actor - "input".length, actor + 2), "input  ");
+			assert.equal(rows[header + 2]!.slice(actor + 2, actor + 10), "// first");
+			assert.equal(rows[header + 3]!.slice(actor + 2, actor + 11), "// second");
+			assert.ok(isRule(header + 4), "Expected a rule between Input and Output.");
+			assert.equal(rows[header + 5]!.slice(actor - "output".length, actor + 6), "output  done");
+			assert.match(rows[header + 6]!, /^[│ ]*$/, "One blank row follows the open call.");
+			assert.match(rows[header + 7]!, /#3 /);
+		}, 40, ruleTheme);
+	});
+
+	for (const sequence of [9, 1234]) {
+		test(`lays out #${sequence}'s margin labels without overlapping the focus bar or the content`, async () => {
+			await withZoom(() => liveSnapshot(recentCall(sequence, "// probe input", "probe output")), (component) => {
+				openZoomedLog(component);
+				component.render(100);
+				component.handleInput?.(enter);
+				component.handleInput?.(down);
+				const rows = plain(component.render(100));
+				const header = rows.findIndex((row) => row.includes(`#${sequence} 1m `));
+				assert.ok(header >= 0, `Expected a short-time header for #${sequence}. Got:\n${rows.join("\n")}`);
+				const actor = rows[header]!.indexOf("reviewer");
+				const bar = rows[header]!.indexOf(`#${sequence}`) - 2;
+				for (const [index, label, content] of [[header + 2, "input", "// probe input"], [header + 4, "output", "probe output"]] as const) {
+					const row = rows[index]!;
+					assert.equal(row.slice(actor - label.length, actor + 2 + content.length), `${label}  ${content}`, `Row ${index}:\n${rows.join("\n")}`);
+					assert.match(row.slice(bar + 1, actor - label.length), /^ +$/, "The label leaves the focus-bar column and a space before it.");
+				}
+				assert.equal(rows[header + 4]![bar], glyphs().codeBar, "The focus bar marks the selected Output.");
+			});
+		});
+	}
 });
 
 describe("/team", () => {
