@@ -7,7 +7,7 @@ status: working
 
 `pi-simple-team` treats each teammate as a normal Pi session with a durable team attachment. A child RPC process or Herdr pane supplies its temporary live runtime.
 
-The social model stays flat inside each team. Normal teammates get communication, status, and context-window tools. Main gets team lifecycle, communication, status, log, and context-window tools.
+The social model stays flat inside each team. Normal teammates get communication, status, context-window, and wake tools. Main gets team lifecycle, communication, status, log, and context-window tools.
 
 A teammate with `canManageOwnTeams: true` keeps its parent-team tools and also gets the main tool set. It acts as main only for teams created by its own Pi session.
 

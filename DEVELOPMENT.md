@@ -71,7 +71,7 @@ Basic sanity flow — use it as a skeleton for testing the behavior you want.
 ### Recursive team flow
 
 1. Spawn a team with one normal teammate and one teammate with `canManageOwnTeams: true`.
-2. Verify the normal teammate has only parent-team member tools.
+2. Verify the normal teammate has only parent-team member tools and the wake tools.
 3. Ask the managing teammate to create a child team with at least one live teammate.
 4. Verify it can send messages, read statuses and logs, inspect context use, add a teammate, and stop its child team.
 5. Create a dormant parent or sibling team in the same project.
