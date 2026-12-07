@@ -140,7 +140,7 @@ describe("recursive team oversight", () => {
 		}
 	});
 
-	test("a normal teammate does not receive the manager reminder tool", async () => {
+	test("a normal teammate receives the wake tools and no team-management tools", async () => {
 		const environment = {
 			PI_SIMPLE_TEAM_CHILD: "1",
 			PI_SIMPLE_TEAM_CALLBACK_URL: "http://127.0.0.1:1/callback",
@@ -156,7 +156,20 @@ describe("recursive team oversight", () => {
 
 		try {
 			host = new ExtensionHost();
-			assert.equal(host.tools.has("schedule_wake"), false, "Expected normal teammates to receive only parent-team member tools.");
+			assert.deepEqual(
+				[...host.tools.keys()].sort(),
+				[
+					"get_context_window_usage",
+					"send_main_message",
+					"team_send_message",
+					"team_status",
+					"schedule_wake",
+					"wake_when",
+					"list_wakes",
+					"cancel_wakes",
+				].sort(),
+				"Expected a normal teammate to receive its parent-team member tools and the wake tools.",
+			);
 		} finally {
 			restoreEnvironment();
 			await host?.shutdown();
