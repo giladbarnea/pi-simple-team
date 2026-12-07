@@ -1787,7 +1787,10 @@ export default function (pi: ExtensionAPI) {
 	const childRuntimeConfig = readChildRuntimeConfig();
 	if (childRuntimeConfig) {
 		registerChildTools(pi, childRuntimeConfig);
-		if (!childRuntimeConfig.canManageOwnTeams) return;
+		if (!childRuntimeConfig.canManageOwnTeams) {
+			registerReminders(pi);
+			return;
+		}
 	}
 
 	const parentPiCommand = piCommand(process.argv[1], process.execPath, getPackageDir());

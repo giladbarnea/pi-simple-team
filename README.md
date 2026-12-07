@@ -232,7 +232,7 @@ Kept minimal:
 | | With parent team | `team_send_message`, `team_status`, `send_main_message` |
 | **Teammates** | With team | `team_send_message` |
 | | With main | `send_main_message` |
-| | On self | `get_context_window_usage` |
+| | On self | `get_context_window_usage`, `schedule_wake`, `wake_when`, `list_wakes`, `cancel_wakes` |
 | **Everyone** | For everyone | `team_status` |
 
 `team_spawn`, `team_resume`, and `team_add_teammates` start work automatically once every affected teammate is ready. With `startIdle: true`, their briefings wait in context without starting work.
