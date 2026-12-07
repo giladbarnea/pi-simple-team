@@ -63,7 +63,6 @@ export function teamMessage(entry: TeamLogEntry): TeamMessageDetails | undefined
 export class TeamZoom {
 	private readonly viewport = new ZoomViewport();
 	private readonly openRows = new Map<number, OpenRow>();
-	private openTool?: number;
 	private feed?: ZoomFeed;
 	private layout?: ZoomLayout;
 
@@ -120,11 +119,8 @@ export class TeamZoom {
 
 	private openRow(sequence: number): ZoomTarget | undefined {
 		const tool = this.feed!.actions.some((action) => action.sequence === sequence && action.toolCall);
-		// Keep only one call open while the expanded-call design is under review.
-		if (tool && this.openTool !== undefined) this.openRows.delete(this.openTool);
 		this.openRows.set(sequence, { full: new Set() });
 		if (!tool) return undefined;
-		this.openTool = sequence;
 		return { sequence, part: "input" };
 	}
 

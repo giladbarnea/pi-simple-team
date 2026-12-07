@@ -353,8 +353,16 @@ describe("/team zoom selection and disclosure", () => {
 			assert.match(frame(), /reviewer's retained result/);
 			assert.doesNotMatch(frame(), /builder's retained result/);
 			component.handleInput?.(enter);
+			assert.match(frame(), /reviewer's retained result[\s\S]*builder's retained result/, "Opening a second call keeps the first open.");
+			for (const [key, expected] of [
+				[down, /Output /], [up, /Input /], [up, /#2 /], [up, /Output /], [up, /Input /], [up, /#1 /],
+			] as const) {
+				component.handleInput?.(key);
+				expectSelected(frame(), expected);
+			}
+			component.handleInput?.(enter);
+			assert.doesNotMatch(frame(), /reviewer's retained result/, "Enter on an open call's header collapses only that call.");
 			assert.match(frame(), /builder's retained result/);
-			assert.doesNotMatch(frame(), /reviewer's retained result/);
 			close(component);
 			component.handleInput?.(enter);
 			expectSelected(frame(), /#2 /);
