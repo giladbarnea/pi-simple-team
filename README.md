@@ -86,6 +86,8 @@ The command opens an overlay rolling recent statuses, messages, and a separate e
 
 Up/Down select the messages or log widget. Enter zooms it to the full overlay. Esc goes back.
 
+Inside a zoom, Up/Down select a row and Enter expands it: a message in full, or a tool call's input and output. Several calls can stay open.
+
 [![The live team dashboard showing statuses, messages, and recent events](https://raw.githubusercontent.com/giladbarnea/pi-simple-team/main/screenshots/team-view.png)](https://raw.githubusercontent.com/giladbarnea/pi-simple-team/main/screenshots/team-view.png)
 
 <div align="center"><em>The live, read-only <code>/team</code> dashboard.</em></div>

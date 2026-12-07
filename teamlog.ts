@@ -127,6 +127,13 @@ export function logRowTime(epochMilliseconds: number, nowMilliseconds: number): 
 	return formatElapsed(elapsed);
 }
 
+/** @example nextLogRowTimeChange(20_000, 79_999) === 80_000 */
+export function nextLogRowTimeChange(epochMilliseconds: number, nowMilliseconds: number): number {
+	const elapsed = Math.max(0, nowMilliseconds - epochMilliseconds);
+	if (elapsed >= HOUR_MILLISECONDS) return Infinity;
+	return Math.max(epochMilliseconds, nowMilliseconds) + MINUTE_MILLISECONDS - elapsed % MINUTE_MILLISECONDS;
+}
+
 /**
  * futureTime(now + 20 * 86_400_000, now) === "in 2w"
  */
