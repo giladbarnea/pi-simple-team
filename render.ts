@@ -694,6 +694,8 @@ function dayDividerLine(theme: ThemeLike, epochMilliseconds: number): string {
 
 interface LogLayoutRow {
 	action?: LogAction;
+	/** The actor field's start column, counted from the row's first column. */
+	actorColumn?: number;
 	render(theme: ThemeLike, roster: string[], selected?: boolean): string | LogBodyRow;
 }
 
@@ -719,6 +721,7 @@ export function layoutLogRows(actions: LogAction[], nowMilliseconds: number): Lo
 		const time = times[index]!;
 		rows.push({
 			action,
+			actorColumn: LOG_ROW_INDENT.length + seqWidth + 1 + timeWidth + 1,
 			render(theme, roster, selected = false) {
 				const actor = theme.fg(actorHueToken(action.who, roster), padVisible(action.who, whoWidth));
 				const who = repeatedActor && !selected ? `${DIM_SGR_OPEN}${actor}${DIM_SGR_CLOSE}` : actor;

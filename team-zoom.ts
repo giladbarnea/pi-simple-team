@@ -10,7 +10,6 @@ import { ZoomViewport, type ZoomBlock, type ZoomTarget } from "./team-viewport.t
 import { RetainedText, sanitizeLogText, toolSections, type Section, type SectionPart } from "./team-zoom-text.ts";
 
 export const MESSAGE_LOG_KINDS = new Set<TeamLogKind>(["send", "deliver", "ack", "main_message"]);
-const SECTION_STYLE = { heading: "text", bold: true, contentIndent: 2 };
 const SECTION_PARTS = ["input", "output"] as const;
 
 type LogAction = ReturnType<typeof foldLogEntries>[number];
@@ -188,7 +187,10 @@ export class TeamZoom {
 				const prepare = (section: Section): SectionContent => ({ section, retained: new RetainedText(section.text, section.syntax) });
 				row.tool = { call: toolCall, sections: { input: prepare(sections.input), output: prepare(sections.output) } };
 			}
-			return [header, ...SECTION_PARTS.map((part) => this.sectionBlock(sequence, part, row.tool!.sections[part], row.full.has(part), width))];
+			const actor = layout.actorColumn!;
+			const [input, output] = SECTION_PARTS.map((part) => this.sectionBlock(sequence, part, row.tool!.sections[part], row.full.has(part), width, actor));
+			const rule = `${" ".repeat(actor)}${this.theme.fg("borderMuted", glyphs().line.repeat(Math.max(0, width - actor)))}`;
+			return [header, { height: 1, draw: () => [rule] }, input!, { height: 1, draw: () => [rule] }, output!, { height: 1, draw: () => [""] }];
 		}
 		const detail = action.fullDetail ?? action.details.flatMap((part) => part.style !== "actors" && part.text ? [part.text] : []).join(" · ");
 		row.detail ??= new RetainedText(detail || "No retained detail.");
@@ -200,28 +202,29 @@ export class TeamZoom {
 		] }];
 	}
 
-	private sectionBlock(sequence: number, part: SectionPart, { section, retained }: SectionContent, full: boolean, width: number): ZoomBlock {
-		const indent = " ".repeat(SECTION_STYLE.contentIndent);
-		const lines = retained.wrap(Math.max(1, width - 2 - indent.length));
+	/** A call's Input or Output: its label in the Log's chrome margin, ending before the actor column; its content two columns past it. */
+	private sectionBlock(sequence: number, part: SectionPart, { section, retained }: SectionContent, full: boolean, width: number, actorColumn: number): ZoomBlock {
+		const labelWidth = actorColumn - 1;
+		const lines = retained.wrap(Math.max(1, width - actorColumn - 2));
 		const preview = full ? { lines, hidden: 0, omissionIndex: -1 } : retained.preview(lines);
-		const annotations = [section.annotation, retained.lineCount && `${retained.lineCount} line${retained.lineCount === 1 ? "" : "s"}`,
-			full && retained.lineCount && "Full retained text"].filter(Boolean).join(" · ");
+		const annotation = section.annotation;
+		const rows = [...(annotation ? [undefined] : []), ...preview.lines];
+		if (!rows.length) rows.push("");
 		return {
 			target: { sequence, part },
-			height: 1 + preview.lines.length,
+			height: rows.length,
 			draw: (start, end, selected) => {
-				const bar = this.bar(selected);
-				const firstBodyLine = Math.max(0, start - 1);
-				const body = preview.lines.slice(firstBodyLine, end - 1).map((line, index) => {
-					const text = index + firstBodyLine === preview.omissionIndex
-						? this.theme.fg("muted", `… ${preview.hidden} rows hidden · Enter shows all`)
+				const bar = selected ? this.theme.fg("accent", glyphs().codeBar) : " ";
+				const label = this.theme.fg(selected ? "text" : "dim", part.padStart(labelWidth));
+				return rows.slice(start, end).map((line, offset) => {
+					const index = start + offset;
+					const margin = `${index === 0 ? label : " ".repeat(labelWidth)}  `;
+					const omission = index - (annotation ? 1 : 0) === preview.omissionIndex;
+					const text = line === undefined ? this.theme.fg("muted", annotation!)
+						: omission ? this.theme.fg("muted", `⋯ ${preview.hidden} of ${lines.length} lines hidden · Enter shows all`)
 						: this.theme.fg(section.tone === "text" && !selected && !section.syntax ? "muted" : section.tone, line);
-					return `${bar}${indent}${text}`;
+					return `${bar}${margin}${text}`;
 				});
-				if (start !== 0) return body;
-				const label = this.theme.fg(SECTION_STYLE.heading, SECTION_STYLE.bold ? this.theme.bold(section.label) : section.label);
-				const suffix = annotations ? this.theme.fg(selected ? "text" : "muted", ` · ${annotations}`) : "";
-				return [`${bar}${label}${suffix}`, ...body];
 			},
 		};
 	}

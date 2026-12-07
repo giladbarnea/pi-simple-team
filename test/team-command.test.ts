@@ -278,12 +278,12 @@ describe("/team zoom selection and disclosure", () => {
 			expectSelected(frame(), /#61 /);
 			component.handleInput?.(enter);
 			const opened = frame();
-			expectSelected(opened, /Input · JavaScript/);
-			assert.match(stripVTControlCharacters(opened), /#61 [\s\S]*Input ·[\s\S]*input-0[\s\S]*input-19[\s\S]*Output ·[\s\S]*output-0[\s\S]*output-19/);
+			expectSelected(opened, / input {2}\/\/ input-0/);
+			assert.match(stripVTControlCharacters(opened), /#61 [\s\S]* input {2}\/\/ input-0[\s\S]*input-19[\s\S]* output {2}output-0[\s\S]*output-19/);
 		}, 30);
 	});
 
-	test("labels a single source line separately from the wrapped display rows it hides", async () => {
+	test("counts a long single line's hidden display lines against all of its display lines", async () => {
 		const [start, end] = codeModeRun(1, ["short output"]);
 		start!.details!.args = { code: "X".repeat(1000) };
 		const snapshot = liveSnapshot([start!, end!]);
@@ -291,9 +291,13 @@ describe("/team zoom selection and disclosure", () => {
 			openZoomedLog(component);
 			component.handleInput?.(enter);
 			const opened = stripVTControlCharacters(component.render(109).join("\n"));
-			assert.match(opened, /Input · JavaScript · 1 line\s/);
-			assert.match(opened, /… 6 rows hidden · Enter shows all/, "The 1,000 columns occupy ten display rows at this width; four are kept.");
-			assert.match(opened, /Output · 1 line\s/);
+			const xRows = opened.split("\n").filter((line) => /X{10}/.test(line) && !line.includes("codemode"));
+			assert.equal(xRows.length, 4, "A long section keeps two display lines at each end.");
+			const shown = xRows[0]!.match(/X+/)![0].length;
+			const total = Math.ceil(1000 / shown);
+			assert.match(opened, new RegExp(`⋯ ${total - 4} of ${total} lines hidden · Enter shows all`));
+			assert.match(opened, / output {2}short output/);
+			assert.doesNotMatch(opened, /\d+ lines?\s*│/, "Fully shown sections carry no count.");
 		});
 	});
 
@@ -323,10 +327,10 @@ describe("/team zoom selection and disclosure", () => {
 			frame();
 			component.handleInput?.(enter);
 			const opened = frame();
-			expectSelected(opened, /Input /);
-			assert.match(opened, /script-line-01[\s\S]*8 rows hidden[\s\S]*script-line-12/);
+			expectSelected(opened, / input {2}/);
+			assert.match(opened, /script-line-01[\s\S]*⋯ 8 of 12 lines hidden · Enter shows all[\s\S]*script-line-12/);
 			assert.doesNotMatch(opened, /script-line-06/);
-			assert.match(opened, /Output[\s\S]*refund ledger missing/, "The old viewer's partial failure text remains readable.");
+			assert.match(opened, / output {2}[^\n]*Failed[\s\S]*refund ledger missing/, "The old viewer's partial failure text remains readable.");
 			component.handleInput?.(enter);
 			assert.match(frame(), /script-line-06/);
 			component.handleInput?.(enter);
@@ -344,8 +348,8 @@ describe("/team zoom selection and disclosure", () => {
 			const frame = (): string => component.render(110).join("\n");
 			frame();
 			for (const [key, expected] of [
-				[up, /#1 /], [enter, /Input /], [down, /Output /], [down, /#2 /],
-				[up, /Output /], [down, /#2 /],
+				[up, /#1 /], [enter, / input {2}/], [down, / output {2}/], [down, /#2 /],
+				[up, / output {2}/], [down, /#2 /],
 			] as const) {
 				component.handleInput?.(key);
 				expectSelected(frame(), expected);
@@ -355,7 +359,7 @@ describe("/team zoom selection and disclosure", () => {
 			component.handleInput?.(enter);
 			assert.match(frame(), /reviewer's retained result[\s\S]*builder's retained result/, "Opening a second call keeps the first open.");
 			for (const [key, expected] of [
-				[down, /Output /], [up, /Input /], [up, /#2 /], [up, /Output /], [up, /Input /], [up, /#1 /],
+				[down, / output {2}/], [up, / input {2}/], [up, /#2 /], [up, / output {2}/], [up, / input {2}/], [up, /#1 /],
 			] as const) {
 				component.handleInput?.(key);
 				expectSelected(frame(), expected);
@@ -382,7 +386,7 @@ describe("/team zoom selection and disclosure", () => {
 			openZoomedLog(component);
 			const frame = (): string => component.render(110).join("\n");
 			frame();
-			for (const pattern of [/Output pending/, /Pi truncated output/, /Empty output/, /Image output/]) {
+			for (const pattern of [/ output {2}Pending/, / output {2}Pi truncated output/, / output {2}Empty output/, / output {2}Image output \(1\)/]) {
 				component.handleInput?.(enter);
 				assert.match(frame(), pattern);
 				component.handleInput?.(up);
@@ -392,7 +396,7 @@ describe("/team zoom selection and disclosure", () => {
 				frame();
 			}
 			component.handleInput?.(enter);
-			assert.match(frame(), /Input not retained/);
+			assert.match(frame(), / input {2}Not retained/);
 			assert.doesNotMatch(frame(), /aW1hZ2U=/);
 		});
 	});

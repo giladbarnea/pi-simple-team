@@ -15,7 +15,6 @@ export function sanitizeLogText(text: string): string {
 }
 
 export interface Section {
-	label: string;
 	annotation?: string;
 	tone: "text" | "muted" | "error";
 	text: string;
@@ -23,17 +22,17 @@ export interface Section {
 }
 
 function inputSection(start?: TeamLogEntry): Section {
-	if (!start) return { label: "Input not retained", tone: "muted", text: "" };
+	if (!start) return { annotation: "Not retained", tone: "muted", text: "" };
 	const args = start.details?.args;
 	const script = (args as { code?: unknown } | undefined)?.code;
 	if (start.details?.toolName === "codemode" && typeof script === "string") {
-		return { label: "Input", annotation: "JavaScript", tone: "text", text: script, syntax: "javascript" };
+		return { tone: "text", text: script, syntax: "javascript" };
 	}
-	return { label: "Input", annotation: "JSON", tone: "text", text: JSON.stringify(args ?? {}, null, 2), syntax: "json" };
+	return { tone: "text", text: JSON.stringify(args ?? {}, null, 2), syntax: "json" };
 }
 
 function outputSection(end?: TeamLogEntry): Section {
-	if (!end) return { label: "Output pending", tone: "muted", text: "" };
+	if (!end) return { annotation: "Pending", tone: "muted", text: "" };
 	const event = end.details;
 	const result = event?.result as {
 		content?: Array<{ type: string; text?: string }>;
@@ -47,7 +46,7 @@ function outputSection(end?: TeamLogEntry): Section {
 		|| (event?.toolName === "codemode" && textParts.some((part) => /^Warning: truncated output \(original token count: \d+\)\nTotal output lines: \d+/m.test(part)));
 	const annotation = [event?.isError && "Failed", truncated && "Pi truncated output",
 		images > 0 && `Image output (${images})`, !text && images === 0 && "Empty output"].filter(Boolean).join(" · ");
-	return { label: "Output", annotation, tone: event?.isError ? "error" : "text", text };
+	return { annotation, tone: event?.isError ? "error" : "text", text };
 }
 
 export type SectionPart = "input" | "output";
