@@ -4,6 +4,46 @@ import { Markdown, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 
 import type { ThemeLike } from "./render.ts";
 
+type MessageBodyLine = { prefix: string; text: string; markdown?: true };
+export type MessageLine = string | MessageBodyLine;
+
+/** messageBodyLines("```\ncode\n```\ntext", "").map((line) => !!line.markdown) -> [false, false, false, true] */
+export function messageBodyLines(message: string, prefix: string): MessageBodyLine[] {
+	let fence: string | undefined;
+	return message.split(/\r?\n/).map((text) => {
+		const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+		const marker = match?.[1];
+		const info = match?.[2] ?? "";
+		if (fence) {
+			if (marker?.startsWith(fence) && !info.trim()) fence = undefined;
+			return { prefix, text };
+		}
+		if (marker && (marker.startsWith("~") || !info.includes("`"))) {
+			fence = marker;
+			return { prefix, text };
+		}
+		return { prefix, text, markdown: true };
+	});
+}
+
+export function limitMessageRows(lines: MessageLine[], height: number): MessageLine[] {
+	if (lines.length <= height) return lines;
+	if (height <= 0) return [];
+	if (height === 1) return [lines[0]!];
+	if (height === 2) return [lines[0]!, `… ${lines.length - 1} message lines omitted …`];
+
+	const body = lines.slice(1);
+	const retainedBodyRows = height - 2;
+	const leadingRows = Math.ceil(retainedBodyRows / 2);
+	const trailingRows = Math.floor(retainedBodyRows / 2);
+	return [
+		lines[0]!,
+		...body.slice(0, leadingRows),
+		`… ${body.length - retainedBodyRows} message lines omitted …`,
+		...(trailingRows > 0 ? body.slice(-trailingRows) : []),
+	];
+}
+
 /** Strings are already styled chrome. Text parts are literal unless explicitly marked as Markdown. */
 export type PreviewPart = string | { text: string; color?: string; markdown?: true };
 

@@ -437,15 +437,9 @@ function departedTeammateLines(theme: ThemeLike, label: string, outcome: string,
 
 type LogIcon = "chevron" | "arrow" | "bullet" | "diamond" | "warn" | "fail";
 
-interface CodeModeResult {
-	isError: boolean;
-	result: unknown;
-}
-
-export interface CodeModeLogRow extends CodeModeResult {
-	sequence: number;
-	who: string;
-	bodyIndex: number;
+interface LogToolCall {
+	start?: TeamLogEntry;
+	end?: TeamLogEntry;
 }
 
 type LogDetail =
@@ -465,7 +459,8 @@ interface LogAction {
 	salient?: string;
 	recipients?: string[];
 	messageText?: string;
-	codeModeResult?: CodeModeResult;
+	toolCall?: LogToolCall;
+	fullDetail?: string;
 }
 
 function inlineText(value: unknown): string {
@@ -473,10 +468,11 @@ function inlineText(value: unknown): string {
 	return text.replace(/\s+/g, " ").trim();
 }
 
-function rawResultText(result: unknown): string {
+function rawResultText(result: unknown, includeNonText = true): string {
 	const content = (result as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content;
 	const textPart = content?.find((part) => part?.type === "text" && typeof part.text === "string");
 	if (typeof textPart?.text === "string") return textPart.text;
+	if (content && !includeNonText) return "";
 	return typeof result === "string" ? result : (JSON.stringify(result) ?? String(result));
 }
 
@@ -489,8 +485,8 @@ function salientArg(args: unknown): string {
 	return inlineText(args);
 }
 
-function failureReason(result: unknown): string {
-	const raw = rawResultText(result);
+function failureReason(result: unknown, includeNonText: boolean): string {
+	const raw = rawResultText(result, includeNonText);
 	const exitCode = commandExit(raw);
 	if (exitCode !== null) return String(exitCode);
 	const firstLine = raw.split(/\r?\n/).find((line) => line.trim());
@@ -518,7 +514,7 @@ function durationText(startEpoch: number | undefined, endEpoch: number): string 
 }
 
 /** Folds wire entries into one row per action: tool pairs close in place, sends group by sender+message, deliver/ack are absorbed. */
-export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
+export function foldLogEntries(entries: TeamLogEntry[], { includeNonText = true } = {}): LogAction[] {
 	const ellipsis = glyphs().ellipsis;
 	const actions: LogAction[] = [];
 	const openToolsByMember = new Map<string, Map<unknown, LogAction>>();
@@ -539,6 +535,7 @@ export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 				details: [textDetail(ellipsis), textDetail(salient)],
 				startEpoch: entry.epochMilliseconds,
 				salient,
+				toolCall: { start: entry },
 			};
 			actions.push(action);
 			if (details.toolCallId === undefined) continue;
@@ -555,8 +552,8 @@ export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 				openTools!.delete(details.toolCallId);
 				open.iconToken = isError ? "error" : "success";
 				const closing = [textDetail(durationText(open.startEpoch, entry.epochMilliseconds)), textDetail(open.salient ?? "")];
-				open.details = isError ? [{ style: "loud", token: "error", text: failureReason(details.result) }, ...closing] : closing;
-				if (open.action === "codemode") open.codeModeResult = { isError, result: details.result };
+				open.details = isError ? [{ style: "loud", token: "error", text: failureReason(details.result, includeNonText) }, ...closing] : closing;
+				open.toolCall = { start: open.toolCall!.start, end: entry };
 				continue;
 			}
 			const toolName = String(details.toolName ?? "tool");
@@ -565,8 +562,8 @@ export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 				icon: "chevron",
 				iconToken: isError ? "error" : "success",
 				action: toolName,
-				details: isError ? [{ style: "loud", token: "error", text: failureReason(details.result) }] : [textDetail(inlineText(rawResultText(details.result)))],
-				...(toolName === "codemode" ? { codeModeResult: { isError, result: details.result } } : {}),
+				details: isError ? [{ style: "loud", token: "error", text: failureReason(details.result, includeNonText) }] : [textDetail(inlineText(rawResultText(details.result, includeNonText)))],
+				toolCall: { end: entry },
 			});
 			continue;
 		}
@@ -632,6 +629,7 @@ export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 				iconToken: "borderMuted",
 				action: "spawn",
 				details: [textDetail(typeof details.model === "string" ? piModelName(details.model) ?? details.model : ""), textDetail(typeof details.thinking === "string" ? details.thinking : "")],
+				fullDetail: entry.summary,
 			});
 			continue;
 		}
@@ -639,7 +637,9 @@ export function foldLogEntries(entries: TeamLogEntry[]): LogAction[] {
 			actions.push({ ...base, icon: "warn", iconToken: "warning", action: entry.kind, details: [textDetail(entry.summary)] });
 			continue;
 		}
-		actions.push({ ...base, icon: "fail", iconToken: "error", action: "error", details: [{ style: "loud", token: "error", text: entry.summary }] });
+		actions.push({ ...base, icon: "fail", iconToken: "error", action: "error",
+			details: [{ style: "loud", token: "error", text: entry.summary }],
+			fullDetail: typeof details.error === "string" ? details.error : undefined });
 	}
 	return actions;
 }
@@ -663,15 +663,15 @@ interface LogBodyRow {
 }
 
 /** Turns only a visible row's details into preview parts. The Log tool renders the same parts as plain text. */
-export function logBodyParts(theme: ThemeLike, row: string | LogBodyRow, roster: string[]): [string, ...Array<string | { text: string; color: string; markdown?: true }>] {
+export function logBodyParts(theme: ThemeLike, row: string | LogBodyRow, roster: string[], selected = false): [string, ...Array<string | { text: string; color: string; markdown?: true }>] {
 	if (typeof row === "string") return [row];
-	const dot = theme.fg("muted", glyphs().dot);
+	const dot = theme.fg(selected ? "text" : "muted", glyphs().dot);
 	const parts: ReturnType<typeof logBodyParts> = [row.prefix];
 	for (const detail of row.details) {
 		if (detail.style === "text" && !detail.text) continue;
 		parts.push(dot, detail.style === "actors"
 			? detail.names.map((name) => theme.fg(actorHueToken(name, roster), name)).join(theme.fg("muted", ", "))
-			: detail.style === "text" ? { text: detail.text, color: "muted", markdown: detail.markdown }
+			: detail.style === "text" ? { text: detail.text, color: selected ? "text" : "muted", markdown: detail.markdown }
 				: { text: detail.text, color: detail.token });
 	}
 	return parts;
@@ -679,8 +679,8 @@ export function logBodyParts(theme: ThemeLike, row: string | LogBodyRow, roster:
 
 const LOG_ROW_INDENT = "  ";
 
-function logChrome(theme: ThemeLike, sequence: number, seqWidth: number, time: string, timeWidth: number): string {
-	return theme.fg("borderMuted", `${LOG_ROW_INDENT}${padVisible(`#${sequence}`, seqWidth)} ${padVisible(time, timeWidth)}`);
+function logChrome(theme: ThemeLike, sequence: number, seqWidth: number, time: string, timeWidth: number, selected: boolean): string {
+	return theme.fg(selected ? "muted" : "borderMuted", `${LOG_ROW_INDENT}${padVisible(`#${sequence}`, seqWidth)} ${padVisible(time, timeWidth)}`);
 }
 
 function sameLocalDay(a: number, b: number): boolean {
@@ -692,34 +692,48 @@ function dayDividerLine(theme: ThemeLike, epochMilliseconds: number): string {
 	return `${LOG_ROW_INDENT}${theme.fg("borderMuted", `${rule.repeat(2)} ${monthDay(epochMilliseconds)} ${rule.repeat(30)}`)}`;
 }
 
-/** Log rows show short relative time under an hour and absolute HH:MM:SS after; day dividers carry the date whenever a row is not from "today". */
-export function logBodyRows(theme: ThemeLike, actions: LogAction[], roster: string[], nowMilliseconds: number, codeModeRows?: CodeModeLogRow[]): Array<string | LogBodyRow> {
-	const g = glyphs();
+interface LogLayoutRow {
+	action?: LogAction;
+	render(theme: ThemeLike, roster: string[], selected?: boolean): string | LogBodyRow;
+}
+
+/** Prepares Log columns without styling offscreen rows. */
+export function layoutLogRows(actions: LogAction[], nowMilliseconds: number): LogLayoutRow[] {
 	const seqWidth = Math.max(...actions.map((action) => `#${action.sequence}`.length));
 	const times = actions.map((action) => logRowTime(action.epochMilliseconds, nowMilliseconds));
 	const timeWidth = Math.max(...times.map((time) => time.length));
 	const whoWidth = Math.max(...actions.map((action) => action.who.length));
 	const actionWidth = Math.max(...actions.map((action) => action.action.length));
 	const iconWidth = Math.max(...actions.map((action) => visibleLength(logIconGlyph(action.icon))));
-	const rows: Array<string | LogBodyRow> = [];
+	const rows: LogLayoutRow[] = [];
 	let previousWho: string | undefined;
 	let previousEpoch = nowMilliseconds;
 	for (const [index, action] of actions.entries()) {
 		if (!sameLocalDay(action.epochMilliseconds, previousEpoch)) {
-			rows.push(dayDividerLine(theme, action.epochMilliseconds));
+			rows.push({ render: (theme) => dayDividerLine(theme, action.epochMilliseconds) });
 			previousWho = undefined;
 		}
 		previousEpoch = action.epochMilliseconds;
-		let whoStyled = theme.fg(actorHueToken(action.who, roster), padVisible(action.who, whoWidth));
-		if (action.who === previousWho) whoStyled = `${DIM_SGR_OPEN}${whoStyled}${DIM_SGR_CLOSE}`;
+		const repeatedActor = action.who === previousWho;
 		previousWho = action.who;
-		const icon = theme.fg(action.iconToken, padVisible(logIconGlyph(action.icon), iconWidth));
-		const actionName = theme.fg("text", padVisible(action.action, actionWidth));
-		if (action.codeModeResult) codeModeRows?.push({ ...action.codeModeResult, sequence: action.sequence, who: action.who, bodyIndex: rows.length });
-		const prefix = `${logChrome(theme, action.sequence, seqWidth, times[index]!, timeWidth)} ${whoStyled}  ${icon} ${actionName}`;
-		rows.push({ prefix, details: action.details });
+		const time = times[index]!;
+		rows.push({
+			action,
+			render(theme, roster, selected = false) {
+				const actor = theme.fg(actorHueToken(action.who, roster), padVisible(action.who, whoWidth));
+				const who = repeatedActor && !selected ? `${DIM_SGR_OPEN}${actor}${DIM_SGR_CLOSE}` : actor;
+				const icon = theme.fg(action.iconToken, padVisible(logIconGlyph(action.icon), iconWidth));
+				const name = theme.fg("text", padVisible(action.action, actionWidth));
+				const chrome = logChrome(theme, action.sequence, seqWidth, time, timeWidth, selected);
+				return { prefix: `${chrome} ${who}  ${icon} ${name}`, details: action.details };
+			},
+		});
 	}
 	return rows;
+}
+
+export function logBodyRows(theme: ThemeLike, actions: LogAction[], roster: string[], nowMilliseconds: number): Array<string | LogBodyRow> {
+	return layoutLogRows(actions, nowMilliseconds).map((row) => row.render(theme, roster));
 }
 
 function filterStats(theme: ThemeLike, filters: Record<string, unknown>, roster: string[]): string[] {
@@ -741,7 +755,7 @@ function filterStats(theme: ThemeLike, filters: Record<string, unknown>, roster:
 	return stats;
 }
 
-export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView, codeModeRows?: CodeModeLogRow[]): string[] {
+export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView): string[] {
 	const g = glyphs();
 	const actions = foldLogEntries(view.entries);
 	const stats = [
@@ -756,7 +770,7 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView, codeMode
 		? `${LOG_ROW_INDENT}${theme.fg("muted", `${g.ellipsis} older events${g.dot}cursor "${view.nextCursor}"`)}`
 		: undefined;
 	const roster = view.roster ?? [];
-	const rows = logBodyRows(theme, actions, roster, view.nowMilliseconds ?? Date.now(), codeModeRows).map((row) =>
+	const rows = logBodyRows(theme, actions, roster, view.nowMilliseconds ?? Date.now()).map((row) =>
 		logBodyParts(theme, row, roster).map((part) => typeof part === "string" ? part : theme.fg(part.color, part.text)).join(""),
 	);
 	return [header, ...rows, ...(footer ? [footer] : [])];
@@ -767,13 +781,13 @@ export function teamMessageLines(theme: ThemeLike, details: TeamMessageDetails, 
 }
 
 /** A message's sender, recipient and team, then `trailing`: the chat passes the word count, and the `/team` Messages panel keeps the default sent time. */
-export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[], trailing = relativeTimeText(details.sentAt)): string {
+export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[], trailing = relativeTimeText(details.sentAt), selected = false): string {
 	const g = glyphs();
 	return [
 		theme.fg("accent", `${g.diamond} `),
 		theme.fg(actorHueToken(details.from, roster), theme.bold(details.from)),
-		theme.fg("muted", ` ${g.arrow} ${details.to ?? "main"}`),
-		theme.fg("dim", `${g.dot}${details.team}${g.dot}${trailing}`),
+		theme.fg(selected ? "text" : "muted", ` ${g.arrow} ${details.to ?? "main"}`),
+		theme.fg(selected ? "muted" : "dim", `${g.dot}${details.team}${g.dot}${trailing}`),
 	].join("");
 }
 

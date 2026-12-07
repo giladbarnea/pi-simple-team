@@ -8,7 +8,7 @@ import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS, vi
 import teamExtension from "../index.ts";
 import { glyphs } from "../render-support/glyphs.ts";
 import { openTeamOverview, type TeamSnapshot } from "../team-ui.ts";
-import { timeOfDay, type TeamLogEntry } from "../teamlog.ts";
+import { appendTeamLog, timeOfDay, type TeamLogEntry } from "../teamlog.ts";
 import { piModelRegistry } from "./model-registry.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -69,6 +69,7 @@ class TeamCommandHost {
 						assert.ok(this.overlayDriver, "Expected the test to provide an overlay driver.");
 						this.overlayDriver(component, settings);
 					} catch (error) {
+						(component as Component & { dispose?: () => void }).dispose?.();
 						reject(error);
 					}
 				}),
@@ -181,150 +182,220 @@ function openZoomedLog(component: Component): void {
 	component.handleInput?.("\r");
 }
 
-describe("/team Code Mode output (issue 6)", () => {
-	test("Enter opens the failed row's retained text, including the error beyond its summary", async () => {
-		const host = new TeamCommandHost(24);
-		try {
-			const snapshot = liveSnapshot(codeModeRun(1, ["Script failed", "Error: refund ledger missing for order 1042 (2 entries read)"], true));
-			await host.openSnapshots(() => [snapshot], (component) => {
-				openZoomedLog(component);
-				const summary = component.render(100).join("\n");
-				assert.match(summary, /Script failed/, "Expected the one-line summary in the zoomed log.");
-				assert.doesNotMatch(summary, /refund ledger missing/, "Expected the error to be absent from the summary.");
+const zoomTheme = {
+	...boldTheme,
+	fg: (token: string, text: string): string => token === "accent" ? `\x1b[38;5;75m${text}\x1b[39m` : text,
+};
+const selectionBar = `\x1b[38;5;75m${glyphs().codeBar}\x1b[39m`;
+const up = "\u001b[A";
+const down = "\u001b[B";
+const enter = "\r";
 
-				component.handleInput?.("\r");
-				const output = component.render(100).join("\n");
-				assert.match(output, new RegExp(`${glyphs().chevron} Log ${glyphs().chevron} Code Mode #1`), "Expected the output breadcrumb to match the Log label.");
-				assert.match(output, /Script failed[\s\S]*Error: refund ledger missing for order 1042 \(2 entries read\)/,
-					"Expected Enter to open every saved text part, not return to the team dashboard.");
-				close(component);
-				close(component);
-				close(component);
-			});
-		} finally {
-			await host.shutdown();
-		}
-	});
-	test("Esc keeps the same selected row even after a newer Code Mode run finishes", async () => {
-		const host = new TeamCommandHost(24);
-		const older = codeModeRun(1, ["first retained result"]);
-		const newer = codeModeRun(4, ["second retained result"]);
-		const entries = [...older, logEntry({ sequence: 3, kind: "status" }), ...newer];
-		let snapshot = liveSnapshot(entries);
-		try {
-			await host.openSnapshots(() => [snapshot], (component) => {
-				const marked = (sequence: number): RegExp => new RegExp(`${glyphs().chevron}#${sequence} `);
-				openZoomedLog(component);
-				assert.match(component.render(100).join("\n"), marked(4), "Expected the newest completed Code Mode row to start selected.");
+function expectSelected(rendered: string, pattern: RegExp): void {
+	const marked = rendered.split("\n").filter((line) => line.includes(selectionBar)).join("\n");
+	assert.match(stripVTControlCharacters(marked), pattern, `Expected a selected row matching ${pattern}. Got:\n${rendered}`);
+}
 
-				component.handleInput?.("\r");
-				assert.match(component.render(100).join("\n"), /second retained result/);
-				snapshot = liveSnapshot([...entries, ...codeModeRun(6, ["third retained result"])]);
-				close(component);
-				const returned = component.render(100).join("\n");
-				assert.match(returned, marked(4), "Expected Esc from the output to keep row #4 selected in the zoomed log.");
-				assert.doesNotMatch(returned, /Status · latest/);
+async function withZoom(source: () => TeamSnapshot, drive: OverlayDriver, rows = 26): Promise<void> {
+	initTheme("dark");
+	const host = new TeamCommandHost(rows, undefined, zoomTheme);
+	try {
+		await host.openSnapshots(() => [source()], (component, settings) => {
+			drive(component, settings);
+			close(component);
+			close(component);
+		});
+	} finally {
+		await host.shutdown();
+	}
+}
 
-				component.handleInput?.("\u001b[A");
-				assert.match(component.render(100).join("\n"), marked(1), "Expected Up to skip the status row.");
-				component.handleInput?.("\r");
-				assert.match(component.render(100).join("\n"), /first retained result/);
-				close(component);
-				close(component);
-				close(component);
-			});
-		} finally {
-			await host.shutdown();
-		}
+describe("/team zoom selection and disclosure", () => {
+	const updates = (length: number, first = 1): TeamLogEntry[] => Array.from({ length }, (_, index) =>
+		logEntry({ sequence: index + first, kind: "status", details: { word: "working", phrase: `update ${index + first}` } }));
+
+	test("selects the newest event even when it isn't Code Mode", async () => {
+		await withZoom(() => liveSnapshot(updates(5)), (component) => {
+			openZoomedLog(component);
+			expectSelected(component.render(100).join("\n"), /#5 .*update 5/);
+		});
 	});
 
-	test("the zoomed log follows new events and Down returns there after browsing an older Code Mode row", async () => {
-		const host = new TeamCommandHost(25);
-		const completed = codeModeRun(4, ["saved result from row four"]);
-		const updates = Array.from({ length: 60 }, (_, index) => logEntry({
-			sequence: index + 6, kind: "status", details: { word: "working", phrase: `update ${index + 1}` },
-		}));
-		let snapshot = liveSnapshot([...completed, ...updates]);
-		try {
-			await host.openSnapshots(() => [snapshot], (component) => {
-				const rendered = (): string => component.render(110).join("\n");
-				const selected = new RegExp(`${glyphs().chevron}#4 `);
-				openZoomedLog(component);
-				const tail = rendered();
-				assert.match(tail, /#51 [\s\S]*#65 /, "Expected zoom to show the same newest events as the 2.0.41 live feed.");
-				assert.doesNotMatch(tail, selected, "An off-screen Code Mode row must not pin the live feed.");
-
-				component.handleInput?.("\u001b[A");
-				assert.match(rendered(), selected, "Expected Up from the tail to find the older Code Mode row.");
-				component.handleInput?.("\r");
-				assert.match(rendered(), /saved result from row four/);
-
-				snapshot = liveSnapshot([...completed, ...updates, logEntry({ sequence: 66, kind: "status" })]);
-				close(component);
-				assert.match(rendered(), selected, "Expected Esc from output to restore its originating row, not the tail.");
-				component.handleInput?.("\u001b[B");
-				assert.match(rendered(), /#66 /, "Expected Down past the newest Code Mode row to return to the live tail.");
-
-				snapshot = liveSnapshot([...snapshot.log, logEntry({ sequence: 67, kind: "status" })]);
-				assert.match(rendered(), /#67 /, "Expected the viewport to keep following new events without another keypress.");
-				close(component);
-				close(component);
-			});
-		} finally {
-			await host.shutdown();
-		}
+	test("Up and Down walk all rows and keep the selection visible at both ends", async () => {
+		await withZoom(() => liveSnapshot(updates(40)), (component) => {
+			openZoomedLog(component);
+			for (const key of [up, down]) {
+				for (let index = 0; index < 41; index++) {
+					component.handleInput?.(key);
+					const sequence = key === up ? Math.max(1, 39 - index) : Math.min(40, 2 + index);
+					expectSelected(component.render(100).join("\n"), new RegExp(`#${sequence} `));
+				}
+			}
+		});
 	});
 
-	test("opens the right teammate's output when two teammates reuse a tool call ID", async () => {
-		const host = new TeamCommandHost(24);
+	test("follows new rows from the newest selection but pins an older selection by sequence", async () => {
+		const entries = updates(1000);
+		await withZoom(() => liveSnapshot(entries), (component) => {
+			openZoomedLog(component);
+			const render = (): string => component.render(100).join("\n");
+			const append = (sequence: number): void => { entries.shift(); entries.push(...updates(1, sequence)); };
+			render();
+			append(1001);
+			expectSelected(render(), /#1001 /);
+			component.handleInput?.(up);
+			append(1002);
+			append(1003);
+			expectSelected(render(), /#1000 /);
+		});
+	});
+
+	test("when the selected row is evicted, selects the oldest surviving row without reopening it", async () => {
+		const retained = { log: updates(1000), nextLogSequence: 1001 };
+		await withZoom(() => liveSnapshot(retained.log), (component) => {
+			openZoomedLog(component);
+			component.handleInput?.(up);
+			expectSelected(component.render(100).join("\n"), /#999 /);
+			component.handleInput?.(enter);
+			assert.equal(component.render(100).join("\n").match(/update 999/g)?.length, 2);
+			for (let sequence = 1001; sequence <= 1999; sequence++) {
+				appendTeamLog(retained, { team: "live-team-command-test", kind: "error", summary: `new event ${sequence}` });
+			}
+			assert.equal(retained.log.length, 1000);
+			const visible = component.render(100).join("\n");
+			expectSelected(visible, /#1000 /);
+			assert.equal(visible.match(/update 1000/g)?.length, 1, "The evicted row's expansion cannot move to its successor.");
+		});
+	});
+
+	test("Enter opens both previews with Input selected; Enter shows the hidden middle inline", async () => {
+		const [start, end] = codeModeRun(1, ["Script failed", "Error: refund ledger missing for order 1042"], true);
+		start!.details!.args = { code: Array.from({ length: 12 }, (_, index) => `// script-line-${String(index + 1).padStart(2, "0")}`).join("\n") };
+		await withZoom(() => liveSnapshot([start!, end!]), (component) => {
+			openZoomedLog(component);
+			const frame = (): string => component.render(100).join("\n");
+			frame();
+			component.handleInput?.(enter);
+			const opened = frame();
+			expectSelected(opened, /Input /);
+			assert.match(opened, /script-line-01[\s\S]*8 lines hidden[\s\S]*script-line-12/);
+			assert.doesNotMatch(opened, /script-line-06/);
+			assert.match(opened, /Output[\s\S]*refund ledger missing/, "The old viewer's partial failure text remains readable.");
+			component.handleInput?.(enter);
+			assert.match(frame(), /script-line-06/);
+			component.handleInput?.(enter);
+			assert.doesNotMatch(frame(), /script-line-06/);
+		});
+	});
+
+	test("walks header → Input → Output → next header and pairs reused call IDs by teammate", async () => {
 		const [firstStart, firstEnd] = codeModeRun(1, ["reviewer's retained result"]);
 		const [secondStart, secondEnd] = codeModeRun(1, ["builder's retained result"]);
-		const snapshot = liveSnapshot([
-			firstStart!,
-			{ ...secondStart!, sequence: 2, teammate: "builder" },
-			{ ...firstEnd!, sequence: 3 },
-			{ ...secondEnd!, sequence: 4, teammate: "builder" },
-		]);
-		try {
-			await host.openSnapshots(() => [snapshot], (component) => {
-				openZoomedLog(component);
-				component.render(100);
-				component.handleInput?.("\u001b[A");
-				component.handleInput?.("\r");
-				const output = component.render(100).join("\n");
-				assert.match(output, /Code Mode #1 · reviewer · completed/, "Expected Up to select the first teammate's original row.");
-				assert.match(output, /reviewer's retained result/, "Expected row #1 to open the first teammate's result.");
-				assert.doesNotMatch(output, /builder's retained result/);
-				close(component);
-				close(component);
-				close(component);
-			});
-		} finally {
-			await host.shutdown();
-		}
+		const entries = [firstStart!, { ...secondStart!, sequence: 2, teammate: "builder" },
+			{ ...firstEnd!, sequence: 3 }, { ...secondEnd!, sequence: 4, teammate: "builder" }];
+		await withZoom(() => liveSnapshot(entries), (component) => {
+			openZoomedLog(component);
+			const frame = (): string => component.render(110).join("\n");
+			frame();
+			for (const [key, expected] of [
+				[up, /#1 /], [enter, /Input /], [down, /Output /], [down, /#2 /],
+				[up, /Output /], [down, /#2 /],
+			] as const) {
+				component.handleInput?.(key);
+				expectSelected(frame(), expected);
+			}
+			assert.match(frame(), /reviewer's retained result/);
+			assert.doesNotMatch(frame(), /builder's retained result/);
+			component.handleInput?.(enter);
+			assert.match(frame(), /builder's retained result/);
+			assert.doesNotMatch(frame(), /reviewer's retained result/);
+			close(component);
+			component.handleInput?.(enter);
+			expectSelected(frame(), /#2 /);
+			assert.doesNotMatch(frame(), /retained result/, "Reopening the zoom clears both open calls.");
+		});
 	});
 
-	test("a completed Code Mode row without saved text says so", async () => {
-		const host = new TeamCommandHost(24);
-		const snapshot = liveSnapshot([logEntry({
-			sequence: 2,
-			kind: "tool_end",
-			details: { toolCallId: "trimmed-start", toolName: "codemode", result: { content: [{ type: "image", data: "aW1hZ2U=" }] } },
-		})]);
-		try {
-			await host.openSnapshots(() => [snapshot], (component) => {
-				openZoomedLog(component);
-				component.render(100);
-				component.handleInput?.("\r");
-				const output = component.render(100).join("\n");
-				assert.match(output, /No saved output\./, "Expected an explicit empty state for a result with no text.");
-				close(component);
-				close(component);
-				close(component);
-			});
-		} finally {
-			await host.shutdown();
-		}
+	test("distinguishes pending, evicted input, image, empty text and Pi's own truncation", async () => {
+		const [pending] = codeModeRun(4, []);
+		const end = (sequence: number, content: unknown[], details = {}) => logEntry({
+			sequence, kind: "tool_end",
+			details: { toolCallId: "trimmed-start", toolName: "codemode", result: { content, details } },
+		});
+		const entries = [end(1, [{ type: "image", data: "aW1hZ2U=" }]), end(2, [{ type: "text", text: "" }]),
+			end(3, [{ type: "text", text: "retained excerpt" }], { truncation: { truncated: true }, fullOutputPath: "/tmp/stale.txt" }), pending!];
+		await withZoom(() => liveSnapshot(entries), (component) => {
+			openZoomedLog(component);
+			const frame = (): string => component.render(110).join("\n");
+			frame();
+			for (const pattern of [/Output pending/, /Pi truncated output/, /Empty output/, /Image output/]) {
+				component.handleInput?.(enter);
+				assert.match(frame(), pattern);
+				component.handleInput?.(up);
+				component.handleInput?.(enter);
+				frame();
+				component.handleInput?.(up);
+				frame();
+			}
+			component.handleInput?.(enter);
+			assert.match(frame(), /Input not retained/);
+			assert.doesNotMatch(frame(), /aW1hZ2U=/);
+		});
+	});
+
+	test("expands retained runtime details literally without passing through terminal controls", async () => {
+		const entry = logEntry({ sequence: 1, kind: "error", summary: "Tool process failed",
+			details: { error: "\x1b[31m**literal diagnostic**\x1b[39m\nRetained last line" } });
+		await withZoom(() => liveSnapshot([entry]), (component) => {
+			openZoomedLog(component);
+			assert.doesNotMatch(component.render(100).join("\n"), /literal diagnostic/);
+			component.handleInput?.(enter);
+			const visible = component.render(100).join("\n");
+			assert.match(visible, /\*\*literal diagnostic\*\*[\s\S]*Retained last line/);
+			assert.doesNotMatch(visible, /\x1b\[31m/);
+		});
+	});
+
+	test("Messages opens full Markdown on the selected row, with literal fenced code and the same selection on collapse", async () => {
+		initTheme("dark");
+		const text = `**A complete sentence** ${"omitted ".repeat(18)} tail\n\n`
+			+ ["```text", "**literal**", "```"].join("\n");
+		await withZoom(() => liveSnapshot([logEntry({ sequence: 1, kind: "main_message", details: { message: text } })]), (component) => {
+			component.render(90);
+			component.handleInput?.(enter);
+			const frame = (): string => component.render(90).join("\n");
+			const preview = frame();
+			component.handleInput?.(enter);
+			const full = frame();
+			expectSelected(full, /reviewer/);
+			assert.match(full, /\x1b\[1mA complete sentence\x1b\[(?:0|22)m/);
+			assert.match(full, /\*\*literal\*\*/);
+			assert.doesNotMatch(stripVTControlCharacters(full.split("\n").filter((line) => line.includes(selectionBar)).join("\n")), /…/);
+			component.handleInput?.(enter);
+			assert.equal(frame(), preview);
+		});
+	});
+
+	test("Messages follows the newest entry, scrolls with Up, then holds the pinned selection", async () => {
+		const message = (sequence: number): TeamLogEntry => logEntry({
+			sequence, kind: "main_message", details: { message: `notice ${sequence}` }, teammate: `sender-${sequence}`,
+		});
+		const entries = Array.from({ length: 40 }, (_, index) => message(index + 1));
+		await withZoom(() => liveSnapshot(entries), (component) => {
+			component.render(100);
+			component.handleInput?.(enter);
+			const frame = (): string => component.render(100).join("\n");
+			frame();
+			entries.push(message(41));
+			expectSelected(frame(), /sender-41\b/);
+			for (let index = 0; index < 12; index++) {
+				component.handleInput?.(up);
+				frame();
+			}
+			assert.doesNotMatch(frame(), /notice 41/);
+			entries.push(message(42));
+			expectSelected(frame(), /sender-29\b/);
+		});
 	});
 });
 
