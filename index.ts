@@ -2439,7 +2439,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_reload_teammates",
 			label: "Team Reload",
