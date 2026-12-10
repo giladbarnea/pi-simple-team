@@ -1102,6 +1102,28 @@ describe("collapsed Markdown bodies render only what they show (issue 76)", () =
 		expect(collapsed(text, 40).slice(0, 4)).toEqual(full.slice(0, 4));
 	});
 
+	test.each([
+		[60, 150],
+		[80, 168],
+	])("a complete link with a long URL inside the shown rows renders as its label (width %i, URL %i characters)", (width, urlLength) => {
+		const url = `https://github.com/${"a".repeat(urlLength - 19)}`;
+		for (let sentences = 0; sentences < 40; sentences++) {
+			const text = `${"Reviewed the change. ".repeat(sentences)}The [full diff](${url}) is small.\n\n${"More detail. ".repeat(100)}`;
+			const shown = collapsed(text, width).slice(1, 4);
+			const full = renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(width).slice(1, 4);
+			expect(shown.join("\n"), `${sentences} sentences`).not.toContain("](");
+			if (full.join("\n").includes("full diff is small.")) expect(shown, `${sentences} sentences`).toEqual(full);
+		}
+	});
+
+	test("a head that renders three rows or fewer grows until the shown rows fill", () => {
+		const text = `<!-- ${"c ".repeat(400)} -->\n\nVisible paragraph one.\n\nTwo.\n\nThree.\n\nFour.`;
+		const full = renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(60);
+		const lines = collapsed(text, 60);
+		expect(lines.join("\n")).toContain("Visible paragraph one.");
+		expect(lines.slice(0, 4)).toEqual(full.slice(0, 4));
+	});
+
 	test("a message the preview covers whole keeps the exact hidden count", () => {
 		const lines = collapsed("**one**\ntwo\nthree\nfour\nfive");
 		expect(lines[1]).toContain("<b>one</b>");

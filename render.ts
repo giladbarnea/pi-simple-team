@@ -796,14 +796,14 @@ export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails,
 }
 
 /**
- * The message's first `length` characters, ending at whitespace unless that would drop more than half.
+ * The message's first `length` characters, ending at whitespace when there is any, so the cut never splits a word or a link's URL.
  * @example sourceHead("one two three", 9) // "one two"
  */
 function sourceHead(message: string, length: number): string {
 	if (message.length <= length) return message;
 	const head = message.slice(0, length);
 	const boundary = head.search(/\s\S*$/);
-	return boundary > length / 2 ? head.slice(0, boundary) : head;
+	return boundary > 0 ? head.slice(0, boundary) : head;
 }
 
 /**
