@@ -1040,9 +1040,70 @@ export function renderTeamMessage(message: { details?: unknown }, options: { exp
 }
 
 /** One team message across chat rebuilds: its sender's own team, name, send time and text. */
-function teamMessageKey(message: { details?: unknown }): string {
+export function teamMessageKey(message: { details?: unknown }): string {
 	const details = message.details as TeamMessageDetails;
 	return [details.team, details.from, details.sentAt, details.message].join("\0");
+}
+
+/** One notice that has no details, across chat rebuilds: its send time and text. */
+export function contentMessageKey(message: { content?: unknown; timestamp?: number }): string {
+	return `${message.timestamp}\0${String(message.content)}`;
+}
+
+/** What a reattach notice says, read back from the text `composeReattachmentMessage` wrote. */
+export interface ReattachedNotice {
+	teams: Array<{ name: string; teammates: string[] }>;
+	working: number;
+	inPanes: number;
+	/** The first line of each `Could not reattach team …` paragraph. */
+	failures: string[];
+}
+
+const REATTACHED_TEAM_LINE = /^Team "(.+)" \(team ID: [^)]+\): (.+)\.$/;
+const WORKING_PREFIX = "These were working when your session stopped: ";
+const IN_PANES_PREFIX = "Not reattached, because a Herdr pane teammate may still be running in its pane: ";
+const FAILURE_PREFIX = "Could not reattach team ";
+
+/**
+ * Reads a reattach notice's text. Any other text is not a notice.
+ * @example parseReattachedNotice('Team "r" (team ID: m-r): a, b.\n\nThese were working when your session stopped: a (team "r"). Message each one to continue.') // { teams: [{ name: "r", teammates: ["a", "b"] }], working: 1, inPanes: 0, failures: [] }
+ * @example parseReattachedNotice("hello") // undefined
+ */
+export function parseReattachedNotice(text: string): ReattachedNotice | undefined {
+	const lines = text.split("\n");
+	const teams = lines.flatMap((line) => {
+		const match = REATTACHED_TEAM_LINE.exec(line);
+		return match ? [{ name: match[1]!, teammates: match[2]!.split(", ") }] : [];
+	});
+	const listedCount = (prefix: string): number => (lines.find((line) => line.startsWith(prefix))?.match(/ \(team "/g) ?? []).length;
+	const notice = { teams, working: listedCount(WORKING_PREFIX), inPanes: listedCount(IN_PANES_PREFIX), failures: lines.filter((line) => line.startsWith(FAILURE_PREFIX)) };
+	return notice.teams.length + notice.working + notice.inPanes + notice.failures.length > 0 ? notice : undefined;
+}
+
+/**
+ * Main's reattach notice as one Team header: each team with its teammates in their hues, how many were working or left in their panes,
+ * and the full text quoted under Ctrl+O. A failed reattachment draws in the error look: a red bullet, the failure's first line in red when collapsed,
+ * and its paragraphs in red in the quoted text.
+ * Text that is not a notice returns undefined, so Pi draws its default box.
+ */
+export function renderReattachedMessage(message: { content?: unknown }, options: { expanded: boolean }, theme: ThemeLike, roster: string[] = []): TeamLines | undefined {
+	const text = typeof message.content === "string" ? message.content : "";
+	const notice = parseReattachedNotice(text);
+	if (!notice) return undefined;
+	const failure = notice.failures[0];
+	const stats = [
+		...notice.teams.map((team) => `${theme.fg("accent", team.name)} ${actorList(theme, team.teammates, roster, ", ")}`),
+		notice.working > 0 ? theme.fg("warning", `${notice.working} ${notice.working === 1 ? "was" : "were"} working`) : "",
+		notice.inPanes > 0 ? theme.fg("warning", `${notice.inPanes} left in ${notice.inPanes === 1 ? "its pane" : "their panes"}`) : "",
+		options.expanded ? "" : failure ? theme.fg("error", failure) : theme.fg("dim", "ctrl+o to read"),
+	];
+	const bullet = failure ? theme.fg("error", glyphs().bullet) : stackPrefix(theme);
+	const header = `${bullet}${callBody(theme, "Team Reattached", "", stats)}`;
+	if (!options.expanded) return new TeamLines([header], "clip");
+	const lines = text.split("\n");
+	const firstFailure = failure ? lines.indexOf(failure) : lines.length;
+	const body = lines.map((line, index) => (line && index >= firstFailure ? theme.fg("error", line) : line)).join("\n");
+	return new TeamLines([header, ...quotedBody(theme, body, { lineLimit: Number.POSITIVE_INFINITY, barToken: "muted" })], "wrap");
 }
 
 /**
@@ -1051,22 +1112,23 @@ function teamMessageKey(message: { details?: unknown }): string {
  * rendering again with the new `expanded`, so the first render that sees a change clears every clicked flag.
  */
 // Remove when Pi ships click-toggle for custom messages: remotes-automation desks/2026-12-05-simple-team-81/PI-ISSUE-DRAFT.md
-export function clickToggledTeamMessages<Options extends { expanded: boolean }, Theme>(
-	render: (message: { details?: unknown }, options: Options, theme: Theme) => Component | undefined,
-): (message: { details?: unknown }, options: Options, theme: Theme) => Component | undefined {
+export function clickToggledTeamMessages<Message, Options extends { expanded: boolean }, Theme>(
+	render: (message: Message, options: Options, theme: Theme) => Component | undefined,
+	messageKey: (message: Message) => string,
+): (message: Message, options: Options, theme: Theme) => Component | undefined {
 	const clicked = new Set<string>();
 	let globalExpanded = false;
 	return (message, options, theme) => {
 		if (options.expanded !== globalExpanded) clicked.clear();
 		globalExpanded = options.expanded;
-		const view = (): Component | undefined => render(message, { ...options, expanded: options.expanded || clicked.has(teamMessageKey(message)) }, theme);
+		const view = (): Component | undefined => render(message, { ...options, expanded: options.expanded || clicked.has(messageKey(message)) }, theme);
 		const initial = view();
 		if (!initial) return undefined;
 		const holder = new Container();
 		holder.addChild(initial);
 		return new MouseRegion(holder, (event) => {
 			if (event.type !== "click" || event.button !== "left") return undefined;
-			const key = teamMessageKey(message);
+			const key = messageKey(message);
 			if (!clicked.delete(key)) clicked.add(key);
 			holder.clear();
 			holder.addChild(view()!);

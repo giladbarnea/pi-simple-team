@@ -36,7 +36,7 @@ import {
 	type TeamManifestMember,
 } from "./team-registry.ts";
 import { appendTeamLog, filterTeamLog, normalizeChildEvent, pageTeamLog, preview, renderTeamLogPage, type TeamLogEntry } from "./teamlog.ts";
-import { actorHueToken, clickToggledTeamMessages, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, type TeammateView, type TeamMessageDetails } from "./render.ts";
+import { actorHueToken, clickToggledTeamMessages, contentMessageKey, renderContextUsageCall, renderContextUsageResult, renderReattachedMessage, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey, type TeammateView, type TeamMessageDetails } from "./render.ts";
 import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -1837,7 +1837,8 @@ export default function (pi: ExtensionAPI) {
 				.map((member) => ({ teamId: manifest.id, teammateId: member.teammateId })));
 	}
 
-	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), sessionTeammateRoster)));
+	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), sessionTeammateRoster), teamMessageKey));
+	pi.registerMessageRenderer(reattachedMessageType, clickToggledTeamMessages((message, options, theme) => renderReattachedMessage(message, options, theme, sessionTeammateRoster), contentMessageKey));
 
 	pi.registerCommand("team", {
 		description: "Open a read-only team overview",
