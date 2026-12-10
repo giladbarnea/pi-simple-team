@@ -184,9 +184,13 @@ function headerLine(theme: ThemeLike, label: string, target: string, stats: stri
 	return `${stackPrefix(theme)}${callBody(theme, label, target, stats)}`;
 }
 
-function errorLines(theme: ThemeLike, body: string, errorText: string): string[] {
-	const firstLine = errorText.split(/\r?\n/)[0] || "failed";
-	return [`${stackPrefix(theme)}${body}${dimDot(theme)}${theme.fg("error", firstLine)}`];
+/** A failed call: its header behind a red bullet with the error's first line, and the rest under the label when expanded. */
+function errorLines(theme: ThemeLike, body: string, errorText: string, expanded: boolean): TeamLine[] {
+	const bullet = glyphs().bullet;
+	const [firstLine, ...rest] = errorText.split(/\r?\n/);
+	const header = `${theme.fg("error", bullet)}${body}${dimDot(theme)}${theme.fg("error", firstLine || "failed")}`;
+	const indent = " ".repeat(visibleLength(bullet));
+	return [header, ...(expanded ? rest : []).map((line) => ({ prefix: indent, text: theme.fg("error", line) }))];
 }
 
 /**
@@ -977,7 +981,7 @@ export function renderTeamToolResult(
 ): QuotedMarkdownView | TeamLines {
 	const args = (context?.args ?? {}) as Record<string, unknown>;
 	if (context?.isError || result?.isError) {
-		return new TeamLines(errorLines(theme, callBodyFor(tool, theme, args, roster), textContent(result)), options.expanded ? "wrap" : "clip");
+		return new TeamLines(errorLines(theme, callBodyFor(tool, theme, args, roster), textContent(result), options.expanded), options.expanded ? "wrap" : "clip");
 	}
 	const details = (result?.details ?? {}) as Record<string, unknown>;
 	if (markdownTheme && tool === "team_send_message") {
@@ -1020,7 +1024,7 @@ export function renderContextUsageCall(theme: ThemeLike, context: ToolRenderCont
 
 export function renderContextUsageResult(result: { isError?: boolean; content?: unknown }, options: { expanded: boolean }, theme: ThemeLike, context: ToolRenderContextLike, selfName: string, roster: string[]): TeamLines {
 	const mode = options.expanded ? "wrap" : "clip";
-	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, callBody(theme, "Context Window Usage", ""), textContent(result)), mode);
+	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, callBody(theme, "Context Window Usage", ""), textContent(result), options.expanded), mode);
 	return new TeamLines(contextUsageLines(theme, textContent(result), selfName, roster), mode);
 }
 

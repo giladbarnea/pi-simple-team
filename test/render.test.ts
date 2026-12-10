@@ -14,6 +14,7 @@ import {
 	actorHueToken,
 	allTeamsStatusLines,
 	formatWordCount,
+	renderContextUsageResult,
 	renderTeamMessage,
 	renderTeamToolCall,
 	renderTeamToolResult,
@@ -1169,6 +1170,78 @@ describe("renderTeamToolResult", () => {
 		expect(line).toContain("«error:Unknown teammate(s) in demo-team: main»");
 	});
 
+	describe("a failure: red bullet, first line red, the rest under Ctrl+O", () => {
+		const firstLine = 'team runtime rejected team_send_message: Unknown target "main".';
+		const errorText = `${firstLine}\nAvailable choices: renderer-mocks (team), mocks.\nPass the intended ID in targets.`;
+		const failedSend = (text: string, expanded: boolean) => renderTeamToolResult(
+			"team_send_message",
+			{ isError: true, content: [{ type: "text", text }] } as never,
+			{ expanded },
+			taggingTheme,
+			{ args: { targets: ["main"], message: "hi" }, isError: true },
+		);
+		const headerRow = `«error:${g.bullet}»«text:Team Send »«muted:${g.arrow} »«accent:main»«dim:${g.dot}»«muted:1 word»«dim:${g.dot}»«error:${firstLine}»`;
+
+		test("collapsed shows the bullet in error red and only the first line", () => {
+			expect(failedSend(errorText, false).render(400)).toEqual([headerRow]);
+		});
+
+		test("expanded shows every line, the rest in error red under the label", () => {
+			expect(failedSend(errorText, true).render(400)).toEqual([
+				headerRow,
+				"  «error:Available choices: renderer-mocks (team), mocks.»",
+				"  «error:Pass the intended ID in targets.»",
+			]);
+		});
+
+		test("a one-line error shows once when expanded", () => {
+			expect(failedSend(firstLine, true).render(400)).toEqual([headerRow]);
+		});
+
+		test("an expanded line too long for the width wraps under the label", () => {
+			const rows = renderTeamToolResult(
+				"team_send_message",
+				{ isError: true, content: [{ type: "text", text: `${firstLine}\n${"word ".repeat(20)}` }] } as never,
+				{ expanded: true },
+				identityTheme,
+				{ args: { targets: ["main"], message: "hi" }, isError: true },
+			).render(30);
+			const restRows = rows.slice(rows.findIndex((row) => row.startsWith("  word")));
+			expect(restRows.length).toBeGreaterThan(1);
+			for (const row of restRows) expect(row).toMatch(/^ {2}word/);
+		});
+
+		test("Context Window Usage fails the same way", () => {
+			const failed = (expanded: boolean) => renderContextUsageResult(
+				{ isError: true, content: [{ type: "text", text: "Context use is unknown.\nThe model reported no usage yet." }] },
+				{ expanded },
+				taggingTheme,
+				{ isError: true },
+				"main",
+				[],
+			).render(400);
+			const header = `«error:${g.bullet}»«text:Context Window Usage»«dim:${g.dot}»«error:Context use is unknown.»`;
+			expect(failed(false)).toEqual([header]);
+			expect(failed(true)).toEqual([header, "  «error:The model reported no usage yet.»"]);
+		});
+
+		test("a success row is unchanged", () => {
+			const rows = renderTeamToolResult(
+				"team_shutdown",
+				{ details: { teamName: "demo-team", agentContext: [{ name: "implementer", contextPercent: 40 }, { name: "reviewer" }] } },
+				{ expanded: true },
+				taggingTheme,
+				{ args: { team: "demo-team" } },
+				undefined,
+				["implementer", "reviewer"],
+			).render(400);
+			expect(rows).toEqual([
+				`«toolBullet:${g.bullet}»«text:Team Shutdown »«accent:demo-team»«dim:${g.dot}»«muted:2 teammates stopped»`,
+				"«muted:  └─ »«mdCode:implementer» «success:▄40%»«muted: context»«muted: · »«customMessageLabel:reviewer»",
+			]);
+		});
+	});
+
 	test("colors Team Send recipients when rendering a Markdown body", () => {
 		const component = renderTeamToolResult(
 			"team_send_message",
@@ -1452,7 +1525,7 @@ describe("teammate pane (issue 51)", () => {
 	type PaneResult = { text: string; details?: Record<string, unknown>; isError: boolean };
 
 	/** What Pi's own tool row draws in the teammate's pane: the pending call, or the call with its result. */
-	function teammatePane(toolName: string, args: Record<string, unknown>, result?: PaneResult): string {
+	function teammatePane(toolName: string, args: Record<string, unknown>, result?: PaneResult, expanded = false): string {
 		const component = new ToolExecutionComponent(
 			toolName,
 			`${toolName}-call`,
@@ -1464,6 +1537,7 @@ describe("teammate pane (issue 51)", () => {
 		);
 		component.markExecutionStarted();
 		if (result) component.updateResult({ content: [{ type: "text", text: result.text }], details: result.details ?? {}, isError: result.isError });
+		component.setExpanded(expanded);
 		return component.render(120).map(stripAnsi).join("\n");
 	}
 
@@ -1520,6 +1594,14 @@ describe("teammate pane (issue 51)", () => {
 		expect(pane).toContain(`Team Send ${g.arrow} main`);
 		expect(pane).toContain("The atlas is ready.");
 		expect(pane).not.toContain('"published"');
+	});
+
+	test("a teammate's failed send_main_message shows the first line collapsed and every line expanded", () => {
+		const failure = { text: "team runtime rejected send_main_message: 503 Main is restarting\nRetry in a few seconds.", isError: true };
+		const header = `● Team Send ${g.arrow} main · 4 words · team runtime rejected send_main_message: 503 Main is restarting`;
+
+		expect(teammatePane("send_main_message", { message: "The atlas is ready." }, failure).split("\n").slice(1)).toEqual([header]);
+		expect(teammatePane("send_main_message", { message: "The atlas is ready." }, failure, true).split("\n").slice(1)).toEqual([header, "  Retry in a few seconds."]);
 	});
 
 	test("a teammate's get_context_window_usage renders its own meter row under its own name", () => {
