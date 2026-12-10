@@ -166,6 +166,7 @@ async function withWakeIn(sessionFile: string, use: (execute: (name: string, par
 		getCommands: () => [],
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		registerToolRenderer: () => undefined,
+		registerMessageRenderer: () => undefined,
 		appendEntry: (customType: string, data: unknown) => manager.appendCustomEntry(customType, data),
 		sendMessage: () => undefined,
 	} as unknown as ExtensionAPI;
