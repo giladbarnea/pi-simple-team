@@ -1236,6 +1236,7 @@ realPi("team_reload_teammates restarts live teammates with their settings unchan
 			const next = conversationText(main.requestsFor("x").at(-1)!);
 			assert.doesNotMatch(next, /Main interrupted your run to reload your Pi process\./, "x must not be told its run was interrupted.");
 			for (const part of ["This session has resumed.", "Long task.", "Next."]) assert.ok(next.includes(part), `x's new Pi must hold "${part}" in its conversation.`);
+			assert.match(next, /Long task\.[\s\S]*Done\.[\s\S]*Next\./, "x's run on the message sent during the reload must finish, not be cut by the restart.");
 		});
 	}, 60_000);
 
