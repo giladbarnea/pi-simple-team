@@ -1564,6 +1564,7 @@ describe("teammate pane (issue 51)", () => {
 		const api = {
 			on: () => undefined,
 			registerMessageRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool),
 		} as unknown as ExtensionAPI;
 		registerChildTools(api, {

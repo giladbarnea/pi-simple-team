@@ -48,6 +48,7 @@ const api = {
 	registerCommand: () => undefined, registerMessageRenderer: () => undefined,
 	getCommands: () => [],
 	registerToolRenderer: () => undefined,
+	events: { on: () => () => undefined, emit: () => undefined },
 	registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 	sendMessage: (message: JsonRecord) => { notices.push(String(message.content)); },
 } as unknown as ExtensionAPI;

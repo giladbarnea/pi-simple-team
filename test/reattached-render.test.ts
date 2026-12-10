@@ -16,6 +16,7 @@ function registeredRenderer(): MessageRenderer | undefined {
 	teamExtension({
 		on: () => undefined,
 		registerCommand: () => undefined,
+		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: () => undefined,
 		sendMessage: () => undefined,
 		registerMessageRenderer: (customType: string, registered: MessageRenderer) => {

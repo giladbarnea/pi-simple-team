@@ -89,6 +89,7 @@ async function startTeam(scenario: Scenario, startIdle = false, options: { autom
 		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
 		getCommands: () => [],
 		registerToolRenderer: () => undefined,
+		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		sendMessage: (message: JsonRecord) => { mainMessages.push(message); },
 	} as unknown as ExtensionAPI;

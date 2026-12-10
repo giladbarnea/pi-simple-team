@@ -92,6 +92,7 @@ async function startMain(directory: string, herdr = false) {
 			getCommands: () => [],
 			registerToolRenderer: () => undefined,
 			sendMessage: (message: { content: string }) => notices.push(message.content),
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		} as unknown as ExtensionAPI;
 		loadAsBunStandalonePi(launcher, () => teamExtension(api));
@@ -164,6 +165,7 @@ async function withWakeIn(sessionFile: string, use: (execute: (name: string, par
 	const pi = {
 		on: (event: string, handler: (event: unknown, context: unknown) => unknown) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
 		getCommands: () => [],
+		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		registerToolRenderer: () => undefined,
 		registerMessageRenderer: () => undefined,

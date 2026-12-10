@@ -19,6 +19,7 @@ import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
 import { composeReattachmentMessage, composeReloadMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
 import { callParent, isInertTeamCopy, readChildRuntimeConfig, registerChildTools } from "./child-tools.ts";
+import { registerSharedTool } from "./shared-renderers.ts";
 import {
 	canonicalProjectDirectory,
 	claimTeamLease,
@@ -1981,7 +1982,8 @@ export default function (pi: ExtensionAPI) {
 		useModelNames(context.modelRegistry);
 		const scopedModels = (context as typeof context & { scopedModels?: ReadonlyArray<{ model: ModelReference }> }).scopedModels ?? [];
 		const modelGuidance = formatScopedModelGuidance(scopedModels.map(({ model }) => model));
-		pi.registerTool(
+		registerSharedTool(
+		pi,
 			defineTool({
 				name: "team_spawn",
 				label: "Team Spawn",
@@ -2096,7 +2098,8 @@ export default function (pi: ExtensionAPI) {
 		);
 	});
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_list",
 			label: "Team List",
@@ -2148,7 +2151,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_resume",
 			label: "Team Resume",
@@ -2279,7 +2283,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_add_teammates",
 			label: "Team Add",
@@ -2369,7 +2374,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_update_teammates",
 			label: "Team Update",
@@ -2500,7 +2506,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_remove_teammates",
 			label: "Team Remove",
@@ -2541,7 +2548,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_send_message",
 			label: "Team Send",
@@ -2589,7 +2597,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_status",
 			label: "Team Status",
@@ -2625,7 +2634,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "get_context_window_usage",
 			label: "Context Window Usage",
@@ -2651,7 +2661,8 @@ export default function (pi: ExtensionAPI) {
 	);
 
 	// TODO: main could use more automatic meta/discoverability information in the return payload. To help orient around what has been read already, what hasn't been read, inside and outside the filtered space, how long is the log, etc.
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_log",
 			label: "Team Log",
@@ -2718,7 +2729,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_shutdown",
 			label: "Team Shutdown",

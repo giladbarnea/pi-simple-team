@@ -92,6 +92,7 @@ class TeamCommandHost {
 			getCommands: () => [],
 			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			sendMessage: () => undefined,
 		} as unknown as ExtensionAPI;

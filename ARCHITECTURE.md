@@ -236,6 +236,7 @@ The dashboard shows only live teams owned by the current parent runtime. Dormant
 - `team-ui.ts`: `/team` selection, live refresh, and bounded dashboard rendering
 - `team-registry.ts`: manifests, project discovery, expiry, and leases
 - `child-tools.ts`: child callbacks and teammate tools
+- `shared-renderers.ts`: registers each tool and shares its renderers with Pretty Codemode, so nested calls in Code Mode draw like direct ones
 - `team-briefing.ts`: tagged custom startup instructions
 - `resume-message.ts`: recorded activity selection and dated resume grounding
 - `model-preflight.ts`: model-pattern availability checks

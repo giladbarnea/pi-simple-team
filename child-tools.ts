@@ -1,6 +1,7 @@
 import * as http from "node:http";
 import * as net from "node:net";
 import { defineTool, getMarkdownTheme, type AgentActivityOutcome, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { registerSharedTool } from "./shared-renderers.ts";
 import { Type } from "typebox";
 import { formatContextWindowReport, requireKnownContextUsage } from "./context-window.ts";
 import { formatModelReference } from "./model-preflight.ts";
@@ -387,7 +388,8 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), config.participants), teamMessageKey));
 	startChildRuntime(pi, config);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "get_context_window_usage",
 			label: "Context Window Usage",
@@ -403,7 +405,8 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_send_message",
 			label: "Team Send",
@@ -422,7 +425,8 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "send_main_message",
 			label: "Team Main",
@@ -439,7 +443,8 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_status",
 			label: "Team Status",
