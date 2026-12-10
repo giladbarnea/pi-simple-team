@@ -369,10 +369,11 @@ export function teamListLines(theme: ThemeLike, teamViews: TeamListTeamView[], r
 	return [header, ...rows];
 }
 
-/** The dim "N more lines · ctrl+o to expand" footer under a collapsed body. */
-function expandHint(theme: ThemeLike, hidden: number): string {
+/** The dim "N more lines · ctrl+o to expand" footer under a collapsed body. Without a count, "more lines" alone. */
+function expandHint(theme: ThemeLike, hidden?: number): string {
 	const g = glyphs();
-	return theme.fg("dim", `${g.ellipsis} ${hidden} more line${hidden === 1 ? "" : "s"}${g.dot}ctrl+o to expand`);
+	const amount = hidden === undefined ? "more lines" : `${hidden} more line${hidden === 1 ? "" : "s"}`;
+	return theme.fg("dim", `${g.ellipsis} ${amount}${g.dot}ctrl+o to expand`);
 }
 
 function quotedBody(theme: ThemeLike, message: string, options: { lineLimit: number; barToken: string; indent?: string }): TeamLine[] {
@@ -794,27 +795,49 @@ export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails,
 	].join("");
 }
 
+/**
+ * The message's first `length` characters, ending at whitespace unless that would drop more than half.
+ * @example sourceHead("one two three", 9) // "one two"
+ */
+function sourceHead(message: string, length: number): string {
+	if (message.length <= length) return message;
+	const head = message.slice(0, length);
+	const boundary = head.search(/\s\S*$/);
+	return boundary > length / 2 ? head.slice(0, boundary) : head;
+}
+
+/**
+ * Renders only as much source as fills the collapsed preview (pi-simple-team#76): Markdown cut off below never styles the shown lines.
+ * `hidden` counts the rendered lines left out when the whole message was rendered; it is undefined when the source was cut first.
+ */
+function previewMarkdownLines(message: string, width: number, markdownTheme: MarkdownTheme): { lines: string[]; hidden?: number } {
+	for (let length = (SEND_PREVIEW_LINES + 1) * width; ; length *= 2) {
+		const head = sourceHead(message, length);
+		const lines = new Markdown(head, 0, 0, markdownTheme).render(width);
+		const shown = lines.slice(0, SEND_PREVIEW_LINES);
+		if (head === message) return { lines: shown, hidden: lines.length - shown.length };
+		if (lines.length > SEND_PREVIEW_LINES) return { lines: shown };
+	}
+}
+
 /** A header over a quote-barred Markdown body, previewing SEND_PREVIEW_LINES body lines unless expanded. */
 class QuotedMarkdownView {
-	private md: Markdown;
 	private barWidth: number;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
 
 	constructor(
 		private readonly headerStr: string,
-		messageText: string,
+		private readonly messageText: string,
 		private readonly barStr: string,
-		mdTheme: MarkdownTheme,
+		private readonly mdTheme: MarkdownTheme,
 		private readonly expanded: boolean,
 		private readonly theme: ThemeLike,
 	) {
 		this.barWidth = visibleLength(barStr);
-		this.md = new Markdown(messageText, 0, 0, mdTheme);
 	}
 
 	invalidate(): void {
-		this.md.invalidate();
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
 	}
@@ -823,10 +846,11 @@ class QuotedMarkdownView {
 		if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
 		const header = clipToWidth(this.headerStr, width);
 		const bodyWidth = Math.max(1, width - this.barWidth);
-		const barred = this.md.render(bodyWidth).map((line) => clipToWidth(`${this.barStr}${line}`, width));
-		const shown = this.expanded ? barred : barred.slice(0, SEND_PREVIEW_LINES);
-		const hidden = barred.length - shown.length;
-		if (hidden > 0) shown.push(clipToWidth(`${this.barStr}${expandHint(this.theme, hidden)}`, width));
+		const body = this.expanded
+			? { lines: new Markdown(this.messageText, 0, 0, this.mdTheme).render(bodyWidth), hidden: 0 }
+			: previewMarkdownLines(this.messageText, bodyWidth, this.mdTheme);
+		const shown = body.lines.map((line) => clipToWidth(`${this.barStr}${line}`, width));
+		if (body.hidden !== 0) shown.push(clipToWidth(`${this.barStr}${expandHint(this.theme, body.hidden)}`, width));
 		this.cachedLines = [header, ...shown];
 		this.cachedWidth = width;
 		return this.cachedLines;

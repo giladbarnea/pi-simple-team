@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Container, type TUI } from "@earendil-works/pi-tui";
+import { Container, Markdown, type TUI } from "@earendil-works/pi-tui";
 import { initTheme, ToolExecutionComponent, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { MarkdownTheme } from "@earendil-works/pi-tui";
 
@@ -1057,6 +1057,79 @@ describe("renderTeamMessage", () => {
 		const lines = renderTeamMessage({ details: longDetails }, { expanded: true }, identityTheme, markdownTheme)!.render(80);
 		expect(lines.join("\n")).toContain("five");
 		expect(lines.join("\n")).not.toContain("ctrl+o");
+	});
+});
+
+describe("collapsed Markdown bodies render only what they show (issue 76)", () => {
+	const words = "word ".repeat(2000);
+	const boldMarkdownTheme = { ...identityMarkdownTheme, bold: (text: string) => `<b>${text}</b>` };
+	const message = (text: string) => ({ team: "demo", from: "reviewer", sentAt: "12:00:00", message: text });
+	const collapsed = (text: string, width = 80, markdownTheme: MarkdownTheme = boldMarkdownTheme) =>
+		renderTeamMessage({ details: message(text) }, { expanded: false }, identityTheme, markdownTheme)!.render(width);
+	const send = (text: string, expanded: boolean) => renderTeamToolResult(
+		"team_send_message", { details: { published: true } }, { expanded }, identityTheme, { args: { targets: ["builder"], message: text } }, boldMarkdownTheme,
+	).render(80);
+
+	test.each([
+		["Foo **bar ... baz", `Foo **bar ${words}baz** qux`, "Foo **bar"],
+		["Foo **bar baz ... qux**", `Foo **bar baz ${words}qux**`, "Foo **bar baz"],
+	])("an opening ** whose closing ** is cut off is literal, not bold: %s", (_example, text, shown) => {
+		for (const lines of [collapsed(text), send(text, false)]) {
+			expect(lines.join("\n")).not.toContain("<b>");
+			expect(lines[1]).toContain(shown);
+		}
+	});
+
+	test("a complete bold span above the cut still renders: Foo **bar baz** ... qux", () => {
+		for (const lines of [collapsed(`Foo **bar baz** ${words}qux`), send(`Foo **bar baz** ${words}qux`, false)]) {
+			expect(lines[1]).toContain("Foo <b>bar baz</b>");
+		}
+	});
+
+	test("a cut message shows three wrapped rows and a hint without a count", () => {
+		for (const width of [80, 40, 12]) {
+			const lines = collapsed(`Foo **bar ${words}baz**`, width);
+			expect(lines).toHaveLength(5);
+			for (const line of lines) expect(visibleLength(line)).toBeLessThanOrEqual(width);
+			expect(stripAnsi(lines[4]!)).toContain(`${g.ellipsis} more`);
+		}
+		expect(stripAnsi(collapsed(`Foo **bar ${words}baz**`, 40)[4]!)).toEndWith(`${g.ellipsis} more lines${g.dot}ctrl+o to expand`);
+	});
+
+	test("the shown rows wrap as they would in the full message", () => {
+		const text = `One plain paragraph ${words}`;
+		const full = renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(40);
+		expect(collapsed(text, 40).slice(0, 4)).toEqual(full.slice(0, 4));
+	});
+
+	test("a message the preview covers whole keeps the exact hidden count", () => {
+		const lines = collapsed("**one**\ntwo\nthree\nfour\nfive");
+		expect(lines[1]).toContain("<b>one</b>");
+		expect(lines[4]).toContain("2 more lines");
+	});
+
+	test("redraw cost: a 2,000-line message parses about a preview's worth of lines when collapsed", () => {
+		let codeSpans = 0;
+		const counting = { ...identityMarkdownTheme, code: (text: string) => { codeSpans++; return text; } };
+		const text = Array.from({ length: 2_000 }, (_, index) => `\`line ${index}\` text`).join("\n");
+		collapsed(text, 80, counting);
+		expect(codeSpans).toBeLessThanOrEqual(50);
+		codeSpans = 0;
+		renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, counting)!.render(80);
+		expect(codeSpans).toBe(2_000);
+	});
+
+	test("the expanded view, the saved message and the model's copy stay byte-identical", () => {
+		const text = `Foo **bar ${words}baz** qux\n\n\`\`\`ts\nconst x = 1;\n\`\`\``;
+		const custom = { customType: "team-message", content: `[reviewer] ${text}`, display: true, details: message(text) };
+		const before = structuredClone(custom);
+		renderTeamMessage(custom, { expanded: false }, identityTheme, boldMarkdownTheme)!.render(80);
+		const expanded = renderTeamMessage(custom, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(80);
+		expect(custom).toEqual(before);
+		const bar = `  ${g.codeBar} `;
+		const fullBody = new Markdown(text, 0, 0, boldMarkdownTheme).render(80 - visibleLength(bar)).map((line) => `${bar}${line}`);
+		expect(expanded.slice(1).map((line) => stripAnsi(line).trimEnd())).toEqual(fullBody.map((line) => stripAnsi(line).trimEnd()));
+		expect(expanded.join("\n")).toContain("<b>bar ");
 	});
 });
 
