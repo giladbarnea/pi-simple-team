@@ -16,6 +16,7 @@ const api = {
 	registerCommand: () => undefined, registerMessageRenderer: () => undefined, sendMessage: () => undefined,
 	getCommands: () => [],
 	registerToolRenderer: () => undefined,
+	events: { on: () => () => undefined, emit: () => undefined },
 	registerTool: (tool: Tool & { name: string }) => tools.set(tool.name, tool),
 } as unknown as ExtensionAPI;
 loadAsBunStandalonePi(launcher, () => teamExtension(api));

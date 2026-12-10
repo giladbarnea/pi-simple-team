@@ -127,6 +127,7 @@ describe("recursive team oversight", () => {
 					"team_shutdown",
 					"team_spawn",
 					"team_update_teammates",
+					"team_reload_teammates",
 					"team_log",
 					"send_main_message",
 					"team_send_message",
@@ -378,6 +379,7 @@ class ExtensionHost {
 			getCommands: () => [],
 			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			getActiveTools: () => [...this.tools.keys()],
 			setActiveTools: () => undefined,
@@ -862,6 +864,7 @@ describe("context-window reports", () => {
 		const api = {
 			on: () => undefined,
 			registerMessageRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		} as unknown as ExtensionAPI;
 		registerChildTools(api, {

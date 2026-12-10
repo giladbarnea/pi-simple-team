@@ -17,8 +17,9 @@ import { registerReminders } from "@giladbarnea/pi-wake";
 import { pendingWakeCount } from "@giladbarnea/pi-wake/records";
 import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
-import { composeReattachmentMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
+import { composeReattachmentMessage, composeReloadMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
 import { callParent, isInertTeamCopy, readChildRuntimeConfig, registerChildTools } from "./child-tools.ts";
+import { registerSharedTool } from "./shared-renderers.ts";
 import {
 	canonicalProjectDirectory,
 	claimTeamLease,
@@ -98,7 +99,7 @@ interface TeammateState {
 	processRecord?: ProcessRecord;
 	paneId?: string;
 	deliveryUrl?: string;
-	lifecycleStart?: "settings update" | "resume";
+	lifecycleStart?: "settings update" | "reload" | "resume";
 	pendingSettingsUpdates: number;
 	ready?: Promise<void>;
 	resolveReady?: () => void;
@@ -793,8 +794,18 @@ interface ChildStartOptions {
 	signal?: AbortSignal;
 	/** New settings, recorded once the previous process has ended and before the next one starts. */
 	settings?: TeammateUpdate;
-	liveUpdate?: "immediate" | "held";
+	liveUpdate?: LiveRestart;
 }
+
+/** A restart of a live teammate on its own session: a settings update, applied at once or after a held run, or a reload with unchanged settings. */
+type LiveRestart = "immediate" | "held" | "reload";
+
+/** What a live restart whose new Pi never registered tells main, and the status it leaves. */
+const failedLiveRestart: Record<LiveRestart, { label: string; remedy: string; status: string }> = {
+	immediate: { label: "The settings update for", remedy: "Previous settings restored. The teammate is stopped. Use team_resume without teammateUpdates to restart it.", status: "Settings update failed to start" },
+	held: { label: "The held settings update for", remedy: "Previous settings restored. The teammate is stopped. Use team_resume without teammateUpdates to restart it.", status: "Settings update failed to start" },
+	reload: { label: "The reload of", remedy: "The teammate is stopped. Use team_resume to restart it.", status: "Reload failed to start" },
+};
 
 /**
  * Resume lets Pi restore the session's model. It passes the saved thinking level because Pi records `--thinking` only in a new session, so a fork keeps main's level.
@@ -948,10 +959,32 @@ function requireNoLifecycleStart(teammate: TeammateState): void {
  * It runs after the deliveries already queued for the teammate, and later deliveries reach the restarted runtime. The teammate keeps its status, including a failed run's error.
  * A teammate without a saved session restarts empty and gets its briefing staged again, as team_resume does.
  */
-async function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate, liveUpdate: NonNullable<ChildStartOptions["liveUpdate"]> = "immediate"): Promise<void> {
+function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate, liveUpdate: "immediate" | "held" = "immediate"): Promise<RestartOutcome> {
+	return restartOnOwnSession(team, teammate, { settings, liveUpdate }, (stoppedTeams) => ({ message: composeSettingsMessage(describeSettings(requested), stoppedTeams), triggerTurn: false }));
+}
+
+/** Restarts a live teammate on its own session with its settings unchanged, grounded as team_resume grounds a resumed teammate. Only a resumptionPrompt starts work. */
+function reloadTeammate(team: TeamState, teammate: TeammateState, resumptionPrompt: string | undefined): Promise<RestartOutcome> {
+	return restartOnOwnSession(team, teammate, { liveUpdate: "reload" }, (stoppedTeams) => ({
+		message: composeReloadMessage(team.name, teammate.name, teammate.lastModelActivityAt, resumptionPrompt, stoppedTeams),
+		triggerTurn: resumptionPrompt !== undefined,
+	}));
+}
+
+interface RestartOutcome {
+	contextRestored: boolean;
+}
+
+/** The shared live restart: see restartWithSettings. After the restart the teammate receives `closingMessage`, with the teams the restart stopped. */
+async function restartOnOwnSession(
+	team: TeamState,
+	teammate: TeammateState,
+	startOptions: Pick<ChildStartOptions, "settings"> & { liveUpdate: LiveRestart },
+	closingMessage: (stoppedTeams: Array<{ name: string; id: string }>) => { message: string; triggerTurn: boolean },
+): Promise<RestartOutcome> {
 	requireCurrentTeammate(team, teammate);
 	requireNoLifecycleStart(teammate);
-	teammate.lifecycleStart = "settings update";
+	teammate.lifecycleStart = startOptions.liveUpdate === "reload" ? "reload" : "settings update";
 	const restart = teammate.deliveryQueue.then(async () => {
 		const herdrParentPaneId = teammate.transport === "herdr" ? await validateHerdrAvailability() : undefined;
 		requireCurrentTeammate(team, teammate);
@@ -959,7 +992,7 @@ async function restartWithSettings(team: TeamState, teammate: TeammateState, { r
 		const statusBefore = team.statuses.get(teammate.name)!;
 		const stoppedTeams = activeManagedTeams(team, teammate).map((manifest) => ({ name: manifest.name, id: manifest.id }));
 		prepareTeammateStart(teammate, teammate.transport);
-		await startTeammate(team, teammate, [...team.members.keys()], herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined, settings, liveUpdate });
+		await startTeammate(team, teammate, [...team.members.keys()], herdrParentPaneId, { ...startOptions, sessionFile, restartEmpty: sessionFile === undefined });
 		team.statuses.set(teammate.name, statusBefore);
 		persistActiveTeamManifest(team);
 		return { sessionFile, stoppedTeams };
@@ -968,7 +1001,9 @@ async function restartWithSettings(team: TeamState, teammate: TeammateState, { r
 	try {
 		const { sessionFile, stoppedTeams } = await restart;
 		if (sessionFile === undefined || teammate.needsBriefing) await kickoffTeammates(team, [teammate], true);
-		await queueDelivery(team, "main", teammate, composeSettingsMessage(describeSettings(requested), stoppedTeams), false, false);
+		const { message, triggerTurn } = closingMessage(stoppedTeams);
+		await queueDelivery(team, "main", teammate, message, false, triggerTurn);
+		return { contextRestored: sessionFile !== undefined };
 	} finally {
 		teammate.lifecycleStart = undefined;
 	}
@@ -1150,18 +1185,18 @@ async function startTeammate(
 	} catch (error) {
 		if (!previous || record?.registered) throw error;
 		fenceStart!();
-		let remedy = "Previous settings restored. The teammate is stopped. Use team_resume without teammateUpdates to restart it.";
+		const failed = failedLiveRestart[liveUpdate!];
+		let remedy = failed.remedy;
 		try {
-			await restoreFailedUpdate(team, teammate, previous, reverse, sessionFile);
+			await restoreFailedUpdate(team, teammate, previous, reverse, sessionFile, failed.status);
 		} catch (recoveryError) {
 			remedy = `Could not finish restoring previous settings: ${recoveryError instanceof Error ? recoveryError.message : String(recoveryError)}. Check the stopped process or pane and the saved session before resuming.`;
 		}
-		const label = liveUpdate === "held" ? "The held settings update" : "The settings update";
-		throw new SettingsUpdateStartError(`${label} for teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) failed before the new Pi registered.\nCause: ${error instanceof Error ? error.message : String(error)}\n${remedy}`, { cause: error });
+		throw new SettingsUpdateStartError(`${failed.label} teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) failed before the new Pi registered.\nCause: ${error instanceof Error ? error.message : String(error)}\n${remedy}`, { cause: error });
 	}
 }
 
-async function restoreFailedUpdate(team: TeamState, teammate: TeammateState, previous: TeammateSettings, reverse: SessionSettings, sessionFile: string | undefined): Promise<void> {
+async function restoreFailedUpdate(team: TeamState, teammate: TeammateState, previous: TeammateSettings, reverse: SessionSettings, sessionFile: string | undefined, stoppedPhrase: string): Promise<void> {
 	try {
 		await stopRpcTeammate(teammate);
 		await closeHerdrPane(teammate);
@@ -1177,7 +1212,7 @@ async function restoreFailedUpdate(team: TeamState, teammate: TeammateState, pre
 			changeWorking(team, teammate, () => {
 				Object.assign(teammate, previous, { alive: false, active: false, deliveryUrl: undefined, ready: undefined, resolveReady: undefined, rejectReady: undefined });
 			});
-			team.statuses.set(teammate.name, status("stopped", "Settings update failed to start"));
+			team.statuses.set(teammate.name, status("stopped", stoppedPhrase));
 		}
 	}
 	persistActiveTeamManifest(team);
@@ -1947,7 +1982,8 @@ export default function (pi: ExtensionAPI) {
 		useModelNames(context.modelRegistry);
 		const scopedModels = (context as typeof context & { scopedModels?: ReadonlyArray<{ model: ModelReference }> }).scopedModels ?? [];
 		const modelGuidance = formatScopedModelGuidance(scopedModels.map(({ model }) => model));
-		pi.registerTool(
+		registerSharedTool(
+		pi,
 			defineTool({
 				name: "team_spawn",
 				label: "Team Spawn",
@@ -2062,7 +2098,8 @@ export default function (pi: ExtensionAPI) {
 		);
 	});
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_list",
 			label: "Team List",
@@ -2114,7 +2151,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_resume",
 			label: "Team Resume",
@@ -2129,7 +2167,7 @@ export default function (pi: ExtensionAPI) {
 				teammates: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Teammate names or Pi session IDs within this team. Omit to resume all stopped teammates." })),
 				showOnHerdrPanes: Type.Optional(Type.Boolean({ default: false, description: "Open visible Herdr panes for selected teammates. Defaults to false." })),
 				startIdle: Type.Optional(Type.Boolean({ default: false, description: "Start resumed teammates idle." })),
-				resumptionPrompt: Type.Optional(Type.String({ description: "Instructions added once after the resumed teammate's dated grounding. Does not change saved definitions or independently start work." })),
+				resumptionPrompt: Type.Optional(Type.String({ description: "A message sent after the resumed teammate's dated grounding. Unless you set `startIdle`, the teammate starts work on it. Refused if a selected teammate is already running." })),
 				teammateUpdates: Type.Optional(Type.Array(teammateUpdateSchema(), { minItems: 1, description: "Settings to change for resumed teammates before they restart, as in team_update_teammates. Omitted settings keep their saved values." })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal, _onUpdate, context) {
@@ -2158,6 +2196,8 @@ export default function (pi: ExtensionAPI) {
 					// Re-read under the lease in case a dormant removal committed after the first selection.
 					const current = existingTeam?.manifest ?? readTeamManifest(manifest.id);
 					requestedNames = selectMembers(current);
+					const runningPromptTarget = params.teammates && params.resumptionPrompt !== undefined ? requestedNames.find((name) => existingTeam?.members.get(name)?.alive) : undefined;
+					if (runningPromptTarget) throw new Error(`Teammate "${runningPromptTarget}" is running, so it would not receive resumptionPrompt. Nothing was resumed. Send it the instructions with team_send_message, and leave it out of teammates.`);
 					if (existingTeam) requestedNames.forEach((name) => requireNoLifecycleStart(existingTeam.members.get(name)!));
 					updates = params.teammateUpdates ? resolveTeammateUpdates(current.members, params.teammateUpdates as TeammateUpdate[], context.modelRegistry.getAvailable()) : new Map();
 					for (const name of updates.keys()) {
@@ -2243,7 +2283,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_add_teammates",
 			label: "Team Add",
@@ -2252,7 +2293,7 @@ export default function (pi: ExtensionAPI) {
 			renderCall: (args, theme, context) => renderTeamToolCall("team_add_teammates", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_add_teammates", result, options, theme, context, getMarkdownTheme(), sessionTeammateRoster),
 			parameters: Type.Object({
-				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Omit when exactly one owned active team exists." })),
+				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Can omit when exactly one owned active team exists." })),
 				teammates: Type.Array(teammateSchema(""), { minItems: 1, description: "Teammate definitions to add, optionally using a stopped, never-teamed session." }),
 				startIdle: Type.Optional(Type.Boolean({ default: false, description: "Start added teammates idle." })),
 			}, { additionalProperties: false }),
@@ -2333,7 +2374,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_update_teammates",
 			label: "Team Update",
@@ -2342,7 +2384,7 @@ export default function (pi: ExtensionAPI) {
 			renderCall: (args, theme, context) => renderTeamToolCall("team_update_teammates", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_update_teammates", result, options, theme, context, undefined, sessionTeammateRoster),
 			parameters: Type.Object({
-				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Omit when exactly one owned active team exists." })),
+				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Can omit when exactly one owned active team exists." })),
 				teammates: Type.Array(teammateUpdateSchema(), { minItems: 1, description: "Settings to change, one item per teammate. Omitted settings keep their current values." }),
 				interrupt: Type.Optional(Type.Boolean({ default: false, description: "Interrupt busy teammates and update them at once. Otherwise a busy teammate is updated when its run settles." })),
 			}, { additionalProperties: false }),
@@ -2397,7 +2439,76 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
+		defineTool({
+			name: "team_reload_teammates",
+			label: "Team Reload",
+			description: "Reload the Pi process of live teammates in a team you own, with their settings unchanged, for example after their extensions changed on disk. Each comes back in its pane if it has one. The call is rejected while a selected teammate is working, unless you pass `interrupt: true`. It is also rejected while a selected teammate's own teammates are working, even with `interrupt: true`. The error then says what to tell that teammate. A reloaded teammate comes back idle, unless you use `resumptionPrompt`, or message it later otherwise.",
+			renderShell: "self",
+			renderCall: (args, theme, context) => renderTeamToolCall("team_reload_teammates", args, theme, context, sessionTeammateRoster),
+			renderResult: (result, options, theme, context) => renderTeamToolResult("team_reload_teammates", result, options, theme, context, undefined, sessionTeammateRoster),
+			parameters: Type.Object({
+				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Can omit when exactly one owned active team exists." })),
+				teammates: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Teammate names or Pi session IDs within this team." }),
+				interrupt: Type.Optional(Type.Boolean({ default: false, description: "Interrupt busy teammates and reload them at once. Otherwise the call is rejected while a selected teammate is busy." })),
+				resumptionPrompt: Type.Optional(Type.String({ description: "A message sent after the reloaded teammate's dated grounding. Specify it to start the reloaded teammate's turn after it is reloaded." })),
+			}, { additionalProperties: false }),
+			async execute(_toolCallId, params, _signal, _onUpdate, context) {
+				const ownsSelectedTeam = !params.team || resolveTeamIdentifier([...teams.values()].filter((team) => team.owner === owner), params.team);
+				const stoppedTeam = ownsSelectedTeam ? undefined : resolveTeamIdentifier(resumableTeamManifests(context, "team_reload_teammates").filter((manifest) => manifest.state === "dormant"), params.team!);
+				if (stoppedTeam) throw new Error(`Team "${stoppedTeam.name}" (team ID: ${stoppedTeam.id}) is stopped. Use team_resume to restart its teammates.`);
+				const team = resolveTeam(owner, params.team);
+				while (team.removal) await team.removal;
+				const members = [...team.members.values()].filter((teammate) => teammate.sessionId).map((teammate) => ({ ...teammateReference(teammate), teammate }));
+				const targets = resolveTeammates(members, params.teammates).map(({ teammate }) => teammate);
+				for (const teammate of targets) {
+					requireNoLifecycleStart(teammate);
+					if (!teammate.alive) throw new Error(`Teammate "${teammate.name}" is stopped. Nothing was reloaded. Use team_resume to restart it.`);
+					const workingTeammates = activeManagedTeammates(team, teammate);
+					if (workingTeammates.length > 0) throw new Error(`Teammate "${teammate.name}" has active teammates: ${workingTeammates.join(", ")}. Nothing was reloaded. Ask it to soft-pause them, because you want to reload its process without cutting them off. interrupt: true does not override this. Once it reports them all idle, call team_reload_teammates again.`);
+					if (!teammateSummary(teammate).active) continue;
+					if (!params.interrupt) throw new Error(`Teammate "${teammate.name}" is working or has messages waiting. Nothing was reloaded. Wait until it is idle, or pass interrupt: true to stop its run and reload it now.`);
+					const heldUpdate = teammate.processRecord?.heldUpdate;
+					if (heldUpdate) throw new Error(`Teammate "${teammate.name}" has a held settings update (${describeSettings(heldUpdate.requested)}). Nothing was reloaded. A reload keeps settings unchanged, so call team_update_teammates with interrupt: true to apply the update now, or wait for its run to settle.`);
+				}
+
+				// Every restart starts in this tick, right after the checks: a target's later messages queue behind its own restart and reach its new Pi, so no target is interrupted without `interrupt`.
+				const interrupted = new Set(targets.filter((teammate) => teammateSummary(teammate).active));
+				// Reserve every target against removal until every restart settles.
+				for (const teammate of targets) teammate.pendingSettingsUpdates += 1;
+				let settled: PromiseSettledResult<RestartOutcome>[];
+				try {
+					settled = await Promise.allSettled(targets.map((teammate) => {
+						const notice = interrupted.has(teammate) ? queueDelivery(team, "main", teammate, "Main interrupted your run to reload your Pi process. Your conversation continues after the restart.", true, false) : Promise.resolve();
+						return Promise.allSettled([reloadTeammate(team, teammate, params.resumptionPrompt), notice]).then(([reload, delivery]) => {
+							if (reload.status === "rejected") throw reload.reason;
+							if (delivery.status === "rejected") throw delivery.reason;
+							return reload.value;
+						});
+					}));
+				} finally {
+					for (const teammate of targets) teammate.pendingSettingsUpdates -= 1;
+				}
+				const failed = settled.find((outcome) => outcome.status === "rejected");
+				if (failed) throw failed.reason;
+				const outcomes = new Map(targets.map((teammate, index) => [teammate, (settled[index] as PromiseFulfilledResult<RestartOutcome>).value]));
+				const interruptedNote = interrupted.size > 0 ? " Interrupted teammates were told their run was stopped; tell each one what to continue." : "";
+				const instruction = params.resumptionPrompt !== undefined
+					? "Reloaded teammates started work on resumptionPrompt, in their own conversations with their settings unchanged."
+					: `Reloaded teammates are idle, in their own conversations with their settings unchanged. Use team_send_message to start work.${interruptedNote}`;
+				return toolResult({
+					...teamIdentity(team),
+					teammates: targets.map((teammate) => ({ ...teammateSummary(teammate), interrupted: interrupted.has(teammate), contextRestored: outcomes.get(teammate)!.contextRestored })),
+					status: formatStatus(team),
+					instruction,
+				}, { facts: teammateViews(team) });
+			},
+		}),
+	);
+
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_remove_teammates",
 			label: "Team Remove",
@@ -2406,7 +2517,7 @@ export default function (pi: ExtensionAPI) {
 			renderCall: (args, theme, context) => renderTeamToolCall("team_remove_teammates", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_remove_teammates", result, options, theme, context, undefined, sessionTeammateRoster),
 			parameters: Type.Object({
-				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Omit when exactly one owned active team exists." })),
+				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Can omit when exactly one owned active team exists." })),
 				teammates: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Teammate names or Pi session IDs within this team." }),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal, _onUpdate, context) {
@@ -2438,7 +2549,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_send_message",
 			label: "Team Send",
@@ -2486,7 +2598,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_status",
 			label: "Team Status",
@@ -2522,7 +2635,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "get_context_window_usage",
 			label: "Context Window Usage",
@@ -2548,7 +2662,8 @@ export default function (pi: ExtensionAPI) {
 	);
 
 	// TODO: main could use more automatic meta/discoverability information in the return payload. To help orient around what has been read already, what hasn't been read, inside and outside the filtered space, how long is the log, etc.
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_log",
 			label: "Team Log",
@@ -2615,7 +2730,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	pi.registerTool(
+	registerSharedTool(
+		pi,
 		defineTool({
 			name: "team_shutdown",
 			label: "Team Shutdown",
@@ -2624,7 +2740,7 @@ export default function (pi: ExtensionAPI) {
 			renderCall: (args, theme, context) => renderTeamToolCall("team_shutdown", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_shutdown", result, options, theme, context, undefined, sessionTeammateRoster),
 			parameters: Type.Object({
-				team: Type.Optional(Type.String({ description: "Team name or ID. Omit when exactly one owned active team exists." })),
+				team: Type.Optional(Type.String({ description: "Team name or ID. Can omit when exactly one owned active team exists." })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params) {
 				const team = resolveTeam(owner, params.team);

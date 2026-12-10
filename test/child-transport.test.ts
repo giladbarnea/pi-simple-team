@@ -63,6 +63,7 @@ class ExtensionHost {
 			getCommands: () => [],
 			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: RegisteredTool) => {
 				this.registrations.push({ extension, tool: tool.name });
 				this.tools.set(tool.name, tool);
@@ -850,6 +851,7 @@ async function startChildRuntimeForTest(failingLifecycleEvents: number, lifeline
 	const api = {
 		on: (event: string, handler: ChildHandler) => handlers.set(event, handler),
 		registerMessageRenderer: () => undefined,
+		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: () => undefined,
 		getActiveTools: () => [...childToolNames],
 		setActiveTools: () => undefined,
@@ -894,6 +896,7 @@ describe("unified child runtime", () => {
 		const api = {
 			on: (event: string, handler: ChildHandler) => handlers.set(event, handler),
 			registerMessageRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: { name: string }) => registeredTools.push(tool.name),
 			getActiveTools: () => [...activeTools],
 			setActiveTools: (toolNames: string[]) => {

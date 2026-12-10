@@ -7,6 +7,7 @@ import { parseContextWindowReport } from "./context-window.ts";
 import { stackPrefix, toolLabel, treeConnector, treeStem } from "./render-support/theme.ts";
 import { commandExit, plural, renderPendingCall, textContent } from "./render-support/text.ts";
 import { piModelName } from "./model-names.ts";
+import { reminderDueLabels } from "@giladbarnea/pi-wake/presentation";
 import { futureTime, logRowTime, monthDay, relativeTime, timeOfDay, type TeamLogEntry } from "./teamlog.ts";
 import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, inlineFact, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
 
@@ -27,7 +28,7 @@ interface ToolRenderContextLike {
 	toolCallId?: string;
 }
 
-export type TeamToolName = "team_spawn" | "team_list" | "team_resume" | "team_add_teammates" | "team_update_teammates" | "team_remove_teammates" | "team_send_message" | "team_status" | "team_log" | "team_shutdown";
+export type TeamToolName = "team_spawn" | "team_list" | "team_resume" | "team_add_teammates" | "team_update_teammates" | "team_reload_teammates" | "team_remove_teammates" | "team_send_message" | "team_status" | "team_log" | "team_shutdown";
 
 export interface TeamStatusView {
 	word: string;
@@ -221,9 +222,18 @@ function teammateTree<Row extends FactRow>(
 	});
 }
 
-/** A status row's phrase sits on its own line under the facts, with its time right-aligned. */
+/**
+ * The clock time a status was set, in Pi Wake's style, with its date when it was not set today. Computed once, so the row never redraws.
+ * @example statusClockTime(new Date().toISOString()) // e.g. "4:49pm"; statusClockTime("2026-11-07T09:15:00Z") // with TZ=Asia/Jerusalem, on another day: "Nov 7, 11:15am"
+ */
+export function statusClockTime(timestamp: string, nowMilliseconds = Date.now()): string {
+	const { time, dated, dayStart, dayEnd } = reminderDueLabels(new Date(timestamp));
+	return nowMilliseconds >= dayStart && nowMilliseconds < dayEnd ? time : dated;
+}
+
+/** A status row's phrase sits on its own line under the facts, with the clock time it was set right-aligned. */
 function statusPhraseLine(theme: ThemeLike, indent: string, status: TeamStatusView): TeamLine {
-	return { leftPrefix: indent, left: status.phrase, right: theme.fg("dim", ` ${relativeTimeText(status.updated)}`) };
+	return { leftPrefix: indent, left: status.phrase, right: theme.fg("dim", ` ${statusClockTime(status.updated)}`) };
 }
 
 type StatusRow = FactRow & { entry: TeamStatusView };
@@ -325,6 +335,24 @@ export function teamUpdateLines(theme: ThemeLike, team: string, targets: Updated
 	const counts = [`${targets.length - heldCount} updated`, heldCount > 0 && `${heldCount} held`].filter(Boolean).join(", ");
 	const header = headerLine(theme, "Team Update", theme.fg("accent", team), [theme.fg("muted", counts)]);
 	const rows = targets.map(({ held, ...member }) => ({ ...member, status: held ? "held" : "updated", note: held ? "updates when its run settles" : "restarted, history kept" }));
+	return [header, ...teammateTree(theme, rows, roster, (row, stem) => [`${stem}${theme.fg("muted", row.note)}`])];
+}
+
+export interface ReloadedMemberView extends TeammateView {
+	active: boolean;
+	interrupted: boolean;
+	contextRestored: boolean;
+}
+
+export function teamReloadLines(theme: ThemeLike, team: string, targets: ReloadedMemberView[], roster: string[] = []): TeamLine[] {
+	const interruptedCount = targets.filter((member) => member.interrupted).length;
+	const counts = [`${targets.length} reloaded`, interruptedCount > 0 && `${interruptedCount} interrupted`].filter(Boolean).join(", ");
+	const header = headerLine(theme, "Team Reload", theme.fg("accent", team), [theme.fg("muted", counts)]);
+	const rows = targets.map(({ active, interrupted, contextRestored, ...member }) => ({
+		...member,
+		status: "reloaded",
+		note: [interrupted && "run interrupted", contextRestored ? "history kept" : "empty session", active ? "working" : "idle"].filter(Boolean).join(", "),
+	}));
 	return [header, ...teammateTree(theme, rows, roster, (row, stem) => [`${stem}${theme.fg("muted", row.note)}`])];
 }
 
@@ -886,6 +914,10 @@ function callBodyFor(tool: TeamToolName, theme: ThemeLike, args: Record<string, 
 		const teammates = (args.teammates ?? []) as unknown[];
 		return callBody(theme, tool === "team_update_teammates" ? "Team Update" : "Team Remove", accentTeam(theme, args.team), [theme.fg("muted", plural(teammates.length, "teammate"))]);
 	}
+	if (tool === "team_reload_teammates") {
+		const teammates = (args.teammates ?? []) as unknown[];
+		return callBody(theme, "Team Reload", accentTeam(theme, args.team), [args.interrupt === true ? theme.fg("warning", "interrupt") : "", theme.fg("muted", plural(teammates.length, "teammate"))]);
+	}
 	if (tool === "team_send_message") {
 		const message = String(args.message ?? "");
 		return callBody(theme, "Team Send", sendTarget(theme, (args.targets ?? []) as string[], roster), sendStats(theme, message, hasInterruption(args.interrupt)));
@@ -929,6 +961,11 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 	}
 	if (tool === "team_update_teammates") {
 		return teamUpdateLines(theme, String(details.teamName), details.teammates as UpdatedMemberView[], roster);
+	}
+	if (tool === "team_reload_teammates") {
+		const facts = (details.facts ?? {}) as Record<string, TeammateView>;
+		const targets = (details.teammates as ReloadedMemberView[]).map((member) => ({ ...facts[member.name], ...member }));
+		return teamReloadLines(theme, String(details.teamName), targets, roster);
 	}
 	if (tool === "team_remove_teammates") {
 		const notes = ((details.pendingWakes ?? []) as string[]).map((note): NoteTeamLine => ({ prefix: treeStem(theme, "└"), text: theme.fg("muted", note), wrapsCollapsed: true }));

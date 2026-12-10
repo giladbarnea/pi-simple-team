@@ -60,6 +60,7 @@ async function startMain(directory: string) {
 		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
 		getCommands: () => [],
 		registerToolRenderer: () => undefined,
+		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		sendMessage: (message: { content: string }) => notices.push(message.content),
 	} as unknown as ExtensionAPI;

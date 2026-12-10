@@ -92,6 +92,7 @@ class TeamCommandHost {
 			getCommands: () => [],
 			registerToolRenderer: () => undefined,
 			registerMessageRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: RegisteredTool) => this.tools.set(tool.name, tool),
 			sendMessage: () => undefined,
 		} as unknown as ExtensionAPI;
@@ -125,6 +126,13 @@ class TeamCommandHost {
 	async shutdown(): Promise<void> {
 		for (const handler of this.shutdownHandlers) await handler({ reason: "quit" }, this.context);
 	}
+}
+
+/** Today's local clock time as an ISO timestamp, so a status row shows it without a date. */
+function todayAt(hours: number, minutes: number): string {
+	const date = new Date();
+	date.setHours(hours, minutes, 0, 0);
+	return date.toISOString();
 }
 
 function close(component: Component): void {
@@ -746,12 +754,12 @@ describe("/team", () => {
 		}
 	});
 
-	test("aligns status columns, shows teammate facts, and right-aligns relative timestamps under them", async () => {
+	test("aligns status columns, shows teammate facts, and right-aligns the clock times under them", async () => {
 		const host = new TeamCommandHost();
 		const snapshot = liveSnapshot([]);
 		snapshot.statuses = {
-			main: { word: "waiting", phrase: "STATUS-BEGIN-" + "x".repeat(120) + "-STATUS-END", updated: new Date(Date.now() - 12.5 * 60_000).toISOString() },
-			reviewer: { word: "working", phrase: "Short phrase", updated: new Date(Date.now() - 90_000).toISOString() },
+			main: { word: "waiting", phrase: "STATUS-BEGIN-" + "x".repeat(120) + "-STATUS-END", updated: todayAt(10, 12) },
+			reviewer: { word: "working", phrase: "Short phrase", updated: todayAt(9, 58) },
 		};
 
 		try {
@@ -766,9 +774,9 @@ describe("/team", () => {
 				assert.equal(mainRow.indexOf("waiting"), reviewerRow.indexOf("working"));
 				assert.match(reviewerRow, /working +openai-codex\/gpt-6-luna +▄42% context +high/);
 				assert.equal(mainPhrase.indexOf("STATUS-BEGIN"), reviewerPhrase.indexOf("Short phrase"));
-				assert.ok(mainPhrase.endsWith("12m ago││"), `Expected the wider timestamp flush right. Got: ${JSON.stringify(mainPhrase.slice(-14))}`);
-				assert.ok(reviewerPhrase.endsWith(" 1m ago││"), `Expected the narrower timestamp left-padded to align right. Got: ${JSON.stringify(reviewerPhrase.slice(-14))}`);
-				assert.match(stripVTControlCharacters(mainPhrase), /STATUS-BEGIN-x+… 12m ago/, "A long phrase ends with an ellipsis before its timestamp, as in Team Status.");
+				assert.ok(mainPhrase.endsWith("10:12am││"), `Expected the wider timestamp flush right. Got: ${JSON.stringify(mainPhrase.slice(-14))}`);
+				assert.ok(reviewerPhrase.endsWith(" 9:58am││"), `Expected the narrower timestamp left-padded to align right. Got: ${JSON.stringify(reviewerPhrase.slice(-14))}`);
+				assert.match(stripVTControlCharacters(mainPhrase), /STATUS-BEGIN-x+… 10:12am/, "A long phrase ends with an ellipsis before its timestamp, as in Team Status.");
 				close(component);
 			});
 		} finally {
@@ -883,7 +891,7 @@ describe("/team", () => {
 					const status = lines.find((line) => line.includes("STATUS-BEGIN")) ?? "";
 					const log = lines.find((line) => line.includes("tail bold")) ?? "";
 					assert.match(status, /\x1b\[1mvalidated\x1b\[22m/);
-					assert.match(stripVTControlCharacters(status), /… +\S+ ago││$/);
+					assert.match(stripVTControlCharacters(status), /… +[^…]*\d(?:am|pm)││$/);
 					assert.doesNotMatch(status, /not visible/);
 					assert.match(log, /….*測定.*\x1b\[1mtail bold\x1b\[22m/);
 					for (const line of lines) assert.equal(visibleWidth(line), width);

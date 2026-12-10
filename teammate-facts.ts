@@ -61,6 +61,7 @@ const STATUS_WORD_TOKENS: Record<string, string> = {
 	blocked: "warning",
 	restarted: "warning",
 	resumed: "success",
+	reloaded: "success",
 	waiting: "warning",
 	available: "muted",
 	dormant: "muted",

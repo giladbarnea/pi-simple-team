@@ -66,6 +66,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("RPC stderr and
 			registerCommand: () => {}, registerMessageRenderer: () => {},
 			getCommands: () => [],
 			registerToolRenderer: () => undefined,
+			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		} as unknown as ExtensionAPI;
 		const execute = async (name: string, parameters: JsonRecord): Promise<ToolResult> => {

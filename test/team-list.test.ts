@@ -20,6 +20,7 @@ function startMain() {
 	const tools = new Map<string, RegisteredTool>();
 	teamExtension({
 		on: () => undefined, registerCommand: () => undefined, registerMessageRenderer: () => undefined, sendMessage: () => undefined,
+		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 	} as unknown as ExtensionAPI);
 	const context = { cwd: projectDirectory, sessionManager: { getCwd: () => projectDirectory, getSessionId: () => "list-main" } };
