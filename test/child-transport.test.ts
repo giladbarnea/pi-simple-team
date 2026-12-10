@@ -700,7 +700,7 @@ test.each(["standalone Pi Wake first", "Simple Team first"])("with %s, the edito
 	try {
 		const wakeOwners = host.registrations.filter(({ tool }) => ["schedule_wake", "list_wakes", "cancel_wakes"].includes(tool));
 		assert.deepEqual(wakeOwners, ["schedule_wake", "list_wakes", "cancel_wakes"].map((tool) => ({ extension: extensions[0]![0], tool })), "Only the first loaded Pi Wake copy registers the wake tools");
-		assert.ok(!host.registrations.some(({ tool }) => ["schedule_reminder", "list_reminders", "cancel_reminders"].includes(tool)), "Retired names are not registered");
+		assert.ok(!host.registrations.some(({ tool }) => ["schedule_reminder", "list_reminders", "cancel_reminders"].includes(tool)), "Old wake names are not registered");
 
 		const wake = await host.execute("schedule_wake", { delayMinutes: 14.5, message: "Later" });
 		const wakeRow = new RegExp(`${wake.details?.slug} in 14m`);
