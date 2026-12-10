@@ -181,7 +181,10 @@ That prompt creates this graph:
 - [`@giladbarnea/side`](https://github.com/giladbarnea/pi-side-chat): Simple Team gives your agent teammates; Side gives **you** side chats. While a side chat is live, its team calls draw with Simple Team's own renderers.
 - [`@giladbarnea/pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm): main waiting on a team sets a wake-up, and `keep_cache_warm` keeps its prompt cache warm until then.
 - [`@giladbarnea/pi-time-sense`](https://github.com/giladbarnea/pi-time-sense): every teammate is a Pi session, so each one sees the clock. A teammate forked with main's context counts from main's start.
-- [`@giladbarnea/pi-context-auto-heads-up`](https://github.com/giladbarnea/pi-context-auto-heads-up): each teammate hears when its context crosses 50%, 75% or 90% by default, and is told to warn the agents it manages.
+- [`@giladbarnea/pi-context-auto-heads-up`](https://github.com/giladbarnea/pi-context-auto-heads-up): each teammate hears when its context crosses 50%, 75% or 90%, is told when to delegate, and at 90% to warn the agents it manages and hand off.
+- [`@giladbarnea/pi-self-edit-context`](https://github.com/giladbarnea/pi-self-edit-context): teammates load your installed extensions, so one near its limit can fold its own context instead of handing off.
+- [`@giladbarnea/pi-self-context-meter`](https://github.com/giladbarnea/pi-self-context-meter): the same runway reading for agents outside a team; `get_context_window_usage` already covers main and teammates.
+- [`@giladbarnea/pi-wake`](https://github.com/giladbarnea/pi-wake): included; main and every teammate can `schedule_wake` and `wake_when`, and main offers recurring team progress checks.
 
 ---
 
