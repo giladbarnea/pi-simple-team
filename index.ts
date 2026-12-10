@@ -2456,8 +2456,8 @@ export default function (pi: ExtensionAPI) {
 				const members = [...team.members.values()].filter((teammate) => teammate.sessionId).map((teammate) => ({ ...teammateReference(teammate), teammate }));
 				const targets = resolveTeammates(members, params.teammates).map(({ teammate }) => teammate);
 				for (const teammate of targets) {
-					if (!teammate.alive) throw new Error(`Teammate "${teammate.name}" is stopped. Nothing was reloaded. Use team_resume to restart it.`);
 					requireNoLifecycleStart(teammate);
+					if (!teammate.alive) throw new Error(`Teammate "${teammate.name}" is stopped. Nothing was reloaded. Use team_resume to restart it.`);
 					const workingTeammates = activeManagedTeammates(team, teammate);
 					if (workingTeammates.length > 0) throw new Error(`Teammate "${teammate.name}" has active teammates: ${workingTeammates.join(", ")}. Nothing was reloaded. Ask it to soft-pause them, because you want to reload its process without cutting them off. interrupt: true does not override this. Once it reports them all idle, call team_reload_teammates again.`);
 					if (!teammateSummary(teammate).active) continue;
@@ -2466,22 +2466,26 @@ export default function (pi: ExtensionAPI) {
 					if (heldUpdate) throw new Error(`Teammate "${teammate.name}" has a held settings update (${describeSettings(heldUpdate.requested)}). Nothing was reloaded. A reload keeps settings unchanged, so call team_update_teammates with interrupt: true to apply the update now, or wait for its run to settle.`);
 				}
 
-				const interrupted = new Set<TeammateState>();
-				const outcomes = new Map<TeammateState, RestartOutcome>();
-				// Reserve every target against removal, including later members and interrupt delivery waits.
+				// Every restart starts in this tick, right after the checks: a target's later messages queue behind its own restart and reach its new Pi, so no target is interrupted without `interrupt`.
+				const interrupted = new Set(targets.filter((teammate) => teammateSummary(teammate).active));
+				// Reserve every target against removal until every restart settles.
 				for (const teammate of targets) teammate.pendingSettingsUpdates += 1;
+				let settled: PromiseSettledResult<RestartOutcome>[];
 				try {
-					for (const teammate of targets) {
-						requireCurrentTeammate(team, teammate);
-						if (teammateSummary(teammate).active) {
-							await queueDelivery(team, "main", teammate, "Main interrupted your run to reload your Pi process. Your conversation continues after the restart.", true, false);
-							interrupted.add(teammate);
-						}
-						outcomes.set(teammate, await reloadTeammate(team, teammate, params.resumptionPrompt));
-					}
+					settled = await Promise.allSettled(targets.map((teammate) => {
+						const notice = interrupted.has(teammate) ? queueDelivery(team, "main", teammate, "Main interrupted your run to reload your Pi process. Your conversation continues after the restart.", true, false) : Promise.resolve();
+						return Promise.allSettled([reloadTeammate(team, teammate, params.resumptionPrompt), notice]).then(([reload, delivery]) => {
+							if (reload.status === "rejected") throw reload.reason;
+							if (delivery.status === "rejected") throw delivery.reason;
+							return reload.value;
+						});
+					}));
 				} finally {
 					for (const teammate of targets) teammate.pendingSettingsUpdates -= 1;
 				}
+				const failed = settled.find((outcome) => outcome.status === "rejected");
+				if (failed) throw failed.reason;
+				const outcomes = new Map(targets.map((teammate, index) => [teammate, (settled[index] as PromiseFulfilledResult<RestartOutcome>).value]));
 				const interruptedNote = interrupted.size > 0 ? " Interrupted teammates were told their run was stopped; tell each one what to continue." : "";
 				const instruction = params.resumptionPrompt !== undefined
 					? "Reloaded teammates started work on resumptionPrompt, in their own conversations with their settings unchanged."

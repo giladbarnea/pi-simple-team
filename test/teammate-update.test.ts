@@ -1215,6 +1215,54 @@ realPi("team_reload_teammates restarts live teammates with their settings unchan
 		});
 	});
 
+	test("a later target that gets work while an earlier target restarts is not interrupted without interrupt: true, and gets the work on its new Pi", async () => {
+		await withMain(async (main, directory) => {
+			const shutdown = holdPiShutdown(directory, 15_000);
+			await main.spawn(false, [{ name: "y", extensionPaths: [shutdown.extensionPath] }, { name: "x" }]);
+			await finishFirstTurns(main, ["y", "x"]);
+			const reload = main.execute("team_reload_teammates", { teammates: ["y", "x"] });
+			void reload.catch(() => undefined);
+			try {
+				await main.waitFor("y's held shutdown", () => fs.existsSync(shutdown.started));
+				await holdBusyRun(main, "x");
+			} finally {
+				shutdown.release();
+			}
+			const rows = (await reload).details.teammates as Array<{ name: string; interrupted: boolean }>;
+			assert.deepEqual(rows.map(({ name, interrupted }) => [name, interrupted]), [["y", false], ["x", false]], "x was interrupted although interrupt was not set.");
+			main.release();
+			await main.execute("team_send_message", { targets: ["x"], message: "Next." });
+			await main.waitFor("x's next turn", () => main.requestsFor("x").length >= 3);
+			const next = conversationText(main.requestsFor("x").at(-1)!);
+			assert.doesNotMatch(next, /Main interrupted your run to reload your Pi process\./, "x must not be told its run was interrupted.");
+			for (const part of ["This session has resumed.", "Long task.", "Next."]) assert.ok(next.includes(part), `x's new Pi must hold "${part}" in its conversation.`);
+		});
+	}, 60_000);
+
+	test.skipIf(process.platform !== "linux")("reloads background and Herdr pane teammates together, each into a new Pi on its own session, with new panes for the pane teammates", async () => {
+		await withMain(async (main, directory) => {
+			const names = ["a", "b", "p", "q"];
+			await main.spawn(false, names.map((name) => ({ name, showOnHerdrPane: name === "p" || name === "q" })));
+			const before = await finishFirstTurns(main, names);
+			const panes = (): Array<{ id: string; closed: boolean }> => fs.readdirSync(path.join(directory, "panes")).map((id) => ({ id, closed: fs.existsSync(path.join(directory, "panes", id, "pane-closed")) }));
+			const panesBefore = panes();
+			assert.deepEqual(panesBefore.map(({ closed }) => closed), [false, false]);
+			const result = await main.execute("team_reload_teammates", { teammates: names });
+			assert.deepEqual((result.details.teammates as Array<{ name: string; teammateId: string; live: boolean; interrupted: boolean; contextRestored: boolean }>).map(({ name, teammateId, live, interrupted, contextRestored }) => [name, teammateId, live, interrupted, contextRestored]),
+				names.map((name) => [name, before.get(name)!.teammate.teammateId, true, false, true]));
+			const panesAfter = panes();
+			assert.ok(panesBefore.every(({ id }) => panesAfter.some((pane) => pane.id === id && pane.closed)), "Each old pane is closed.");
+			assert.equal(panesAfter.filter(({ closed }) => !closed).length, 2, "Each pane teammate has one new open pane.");
+			await main.execute("team_send_message", { targets: names, message: "After the reload." });
+			await main.waitFor("every reloaded teammate's next turn", () => names.every((name) => main.requestsFor(name).length === 2));
+			for (const name of names) {
+				const text = conversationText(main.requestsFor(name)[1]!);
+				assert.match(text, new RegExp(`Done\\.[\\s\\S]*You are teammate "${name}" on team "update"\\. This session has resumed\\.[\\s\\S]*After the reload\\.`), `${name} continues its own conversation after its own grounding.`);
+				assert.deepEqual(fs.readFileSync(before.get(name)!.teammate.sessionFile).subarray(0, before.get(name)!.sessionBytes.length), before.get(name)!.sessionBytes);
+			}
+		}, true);
+	}, 60_000);
+
 	test("a held settings update refuses an interrupting reload and points to team_update_teammates", async () => {
 		await withMain(async (main) => {
 			await main.spawn(false);
