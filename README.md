@@ -193,7 +193,7 @@ Kept minimal:
 
 | Role | For | Tools |
 | --- | --- | --- |
-| **Main agent** | Team lifecycle | `team_spawn`, `team_list`, `team_resume`, `team_add_teammates`, `team_update_teammates`, `team_remove_teammates`, `team_shutdown` |
+| **Main agent** | Team lifecycle | `team_spawn`, `team_list`, `team_resume`, `team_add_teammates`, `team_update_teammates`, `team_reload_teammates`, `team_remove_teammates`, `team_shutdown` |
 | | With team | `team_send_message` |
 | | On team | `team_status`, `team_log` |
 | | On everyone | `get_context_window_usage` |
@@ -216,7 +216,7 @@ Kept minimal:
 
 **Reattaching after a restart.** When that main session starts again, Simple Team reattaches the teammates that were running, idle and in their own conversations, without sending them anything or making a model request. Main gets one message listing them and which were working, so it can tell those to continue. Teams stopped with `team_shutdown`, or left by switching main to another session, stay stopped. A Herdr pane teammate comes back in a new pane. If main now runs without Herdr, the team is not reattached and main is told why. After a crash, a Herdr pane teammate may still be running in its pane, so it is listed instead of reattached.
 
-**Resuming.** Resume appends a custom briefing with the team identity, current time, and last recorded model activity. Optional `resumptionPrompt` instructions follow that briefing without changing saved definitions. With `startIdle: true`, the briefing waits in context for the next turn. You can also run `pi --session <teammate-session-id>`.
+**Resuming.** Resume appends a custom briefing with the team identity, current time, and last recorded model activity. Optional `resumptionPrompt` instructions follow that briefing without changing saved definitions. Naming a running teammate with `resumptionPrompt` refuses the call, because that teammate would not receive it; message it with `team_send_message` instead. With `startIdle: true`, the briefing waits in context for the next turn. You can also run `pi --session <teammate-session-id>`.
 
 **Teammate sessions.** Every teammate session records which main session and team started it, in one `pi-simple-team-teammate` custom entry that the model and the TUI never see. Its `sessionId` is the session it was written in, so a later `pi --fork` of a teammate carries a copy you can tell is inherited.
 
@@ -225,6 +225,8 @@ Kept minimal:
 **Targets.** Existing teammates can be selected by name or Pi session ID in the same input field. Messages, logs, and context usage share a `targets` list. Select a team for all its teammates, or select individual teammates across your teams. Ambiguous names return IDs you can use instead.
 
 **Updating a teammate.** `team_update_teammates` changes a live teammate's model, thinking level, extensions or Pi CLI options in its own conversation. An idle teammate restarts at once, in its pane if it has one; a busy one keeps working and is updated when its run settles, or at once with `interrupt: true`. A managing teammate is never held: while it or any of its own teammates works, the call fails and tells main to ask it to soft-pause them, and the same call succeeds once they are idle. The restarted teammate gets a message with its new settings and the teams its restart stopped, so it can resume them. Main gets a message when a held update applies; `team_shutdown` lists any it drops. `team_resume` takes the same changes in `teammateUpdates` for the teammates it resumes. Instructions and `forkContext` stay as created.
+
+**Reloading a teammate.** `team_reload_teammates` restarts live teammates' Pi processes with their settings unchanged, each on its own session and in its pane if it has one, for example after their extensions changed on disk. A working teammate refuses the call unless you pass `interrupt: true`; a managing teammate's working teammates refuse it even then. Optional `resumptionPrompt` works as in `team_resume` and starts work; without it, the teammate comes back idle.
 
 **Removing a teammate.** `team_remove_teammates` removes teammates from a team you own, running or stopped. A removed teammate's conversation stays in its Pi session file, but the team can no longer message or resume it. An idle background teammate is stopped first. Pending wakes stay with the removed teammate's session.
 

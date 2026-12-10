@@ -30,11 +30,20 @@ import {
 	teamLineText,
 	teamSpawnLines,
 	teamStatusLines,
+	statusClockTime,
+	teamReloadLines,
 	type ThemeLike,
 } from "../render.ts";
 import { useModelNames } from "../model-names.ts";
 import { piModelRegistry } from "./model-registry.ts";
 import { monthDay, timeOfDay, type TeamLogEntry } from "../teamlog.ts";
+
+/** Today's local clock time as an ISO timestamp, so a status row shows it without a date. */
+function todayAt(hours: number, minutes: number): string {
+	const date = new Date();
+	date.setHours(hours, minutes, 0, 0);
+	return date.toISOString();
+}
 
 const previousDirectory = process.cwd();
 const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR;
@@ -145,13 +154,22 @@ describe("teamStatusLines", () => {
 		expect(lines[7]).toContain("«customMessageLabel:reviewer");
 	});
 
-	test("renders ISO updated timestamps as relative time on the phrase row", () => {
+	test("renders ISO updated timestamps as the clock time they were set on the phrase row, never as elapsed time", () => {
 		const lines = teamStatusLines(identityTheme, "demo-team", {
-			implementer: { word: "working", phrase: "Running gates", updated: new Date(Date.now() - 12.5 * 60_000).toISOString() },
-			main: { word: "waiting", phrase: "Standing by", updated: new Date(Date.now() - 2.5 * 60_000).toISOString() },
+			implementer: { word: "working", phrase: "Running gates", updated: todayAt(9, 5) },
+			main: { word: "waiting", phrase: "Standing by", updated: todayAt(16, 49) },
 		}).map(teamLineText);
-		expect(lines[2]).toEndWith("12m ago");
-		expect(lines[5]).toEndWith("2m ago");
+		expect(lines[2]).toEndWith("Running gates 9:05am");
+		expect(lines[5]).toEndWith("Standing by 4:49pm");
+		expect(lines.join("\n")).not.toContain("ago");
+	});
+
+	test("adds the date to a status set on another day", () => {
+		const setAt = new Date(2026, 10, 7, 11, 15);
+		expect(statusClockTime(setAt.toISOString(), new Date(2026, 10, 7, 23, 59).getTime())).toBe("11:15am");
+		expect(statusClockTime(setAt.toISOString(), new Date(2026, 10, 8, 0, 0).getTime())).toBe("Nov 7, 11:15am");
+		expect(statusClockTime(new Date(2026, 11, 9, 0, 0).toISOString(), new Date(2026, 11, 9, 12, 0).getTime())).toBe("12:00am");
+		expect(statusClockTime(new Date(2026, 11, 9, 12, 7).toISOString(), new Date(2026, 11, 9, 12, 8).getTime())).toBe("12:07pm");
 	});
 
 	test("shows each teammate's facts after its status word, and dims a stopped teammate's name", () => {
@@ -435,6 +453,45 @@ describe("teamUpdateLines", () => {
 		expect(lines[2]).toContain("restarted, history kept");
 		expect(lines[3]).toContain("held");
 		expect(lines[4]).toContain("updates when its run settles");
+	});
+});
+
+describe("Team Reload", () => {
+	test("names the teammates on the call line, and shows interrupt in the warning color only when set", () => {
+		const call = (args: Record<string, unknown>) => renderTeamToolCall("team_reload_teammates", args, taggingTheme, { executionStarted: true, isPartial: true }).render(200).join("\n");
+		expect(stripAnsi(renderTeamToolCall("team_reload_teammates", { team: "review", teammates: ["scout", "critic"] }, identityTheme, { executionStarted: true, isPartial: true }).render(200)[0]!)).toContain(`Team Reload review${g.dot}2 teammates`);
+		expect(call({ team: "review", teammates: ["scout"], interrupt: true })).toContain("«warning:interrupt»");
+		expect(call({ team: "review", teammates: ["scout"], interrupt: false })).not.toContain("interrupt");
+	});
+
+	test("counts reloaded and interrupted teammates, and notes each one's history, run and state", () => {
+		const lines = teamReloadLines(identityTheme, "review", [
+			{ name: "scout", model: "local/a", thinking: "low", active: false, interrupted: false, contextRestored: true },
+			{ name: "critic", active: true, interrupted: false, contextRestored: true },
+			{ name: "builder", active: false, interrupted: true, contextRestored: true },
+			{ name: "fresh", active: false, interrupted: false, contextRestored: false },
+		]).map(teamLineText);
+		expect(lines[0]).toEndWith(`Team Reload review${g.dot}4 reloaded, 1 interrupted`);
+		expect(lines[1]).toMatch(/scout +reloaded +local\/a/);
+		expect(lines).toHaveLength(9);
+		expect(lines[2]).toEndWith(`${g.tree.stem}history kept, idle`);
+		expect(lines[4]).toEndWith(`${g.tree.stem}history kept, working`);
+		expect(lines[6]).toEndWith(`${g.tree.stem}run interrupted, history kept, idle`);
+		expect(lines[8]).toEndWith("empty session, idle");
+		expect(teamReloadLines(identityTheme, "review", [{ name: "scout", active: false, interrupted: false, contextRestored: true }]).map(teamLineText)[0]).toEndWith(`Team Reload review${g.dot}1 reloaded`);
+	});
+
+	test("draws the reloaded status in the success color, and takes each row's model from the result's facts", () => {
+		const details = {
+			teamName: "review",
+			teammates: [{ name: "scout", teammateId: "s-1", live: true, active: false, interrupted: false, contextRestored: true }],
+			facts: { scout: { name: "scout", live: true, model: "local/b", thinking: "high" }, critic: { name: "critic", live: true, model: "local/a" } },
+		};
+		const lines = renderTeamToolResult("team_reload_teammates", { details }, { expanded: false }, taggingTheme, { args: { teammates: ["scout"] } }).render(200);
+		expect(lines.join("\n")).toContain("«success:reloaded»");
+		expect(lines.join("\n")).toContain("local/b");
+		expect(lines.join("\n")).not.toContain("critic");
+		expect(lines).toHaveLength(3);
 	});
 });
 
@@ -1268,9 +1325,9 @@ describe("renderTeamToolResult", () => {
 						afterword: {
 							word: "completed",
 							phrase: "Translated and verified the afterword; no non-English prose remains",
-							updated: new Date(Date.now() - 12.5 * 60_000).toISOString(),
+							updated: todayAt(10, 12),
 						},
-						readme: { word: "completed", phrase: "Verified README", updated: new Date(Date.now() - 12.1 * 60_000).toISOString() },
+						readme: { word: "completed", phrase: "Verified README", updated: todayAt(9, 58) },
 					},
 				},
 			},
@@ -1283,10 +1340,9 @@ describe("renderTeamToolResult", () => {
 
 		expect(rows).toHaveLength(2);
 		for (const row of rows) expect(visibleLength(row)).toBe(stableRenderWidth(width));
-		expect(plainRows[0]).toEndWith("12m ago");
-		expect(plainRows[1]).toEndWith("12m ago");
-		for (const row of plainRows) expect(row).not.toContain(" · 12m ago");
-		expect(plainRows[0]!.indexOf("12m ago")).toBe(plainRows[1]!.indexOf("12m ago"));
+		expect(plainRows[0]).toEndWith("10:12am");
+		expect(plainRows[1]).toEndWith(" 9:58am");
+		for (const row of plainRows) expect(row).not.toContain(" · ");
 		expect(plainRows[0]).toContain(g.ellipsis);
 		expect(plainRows[0]).not.toContain("no non-English prose remains");
 	});

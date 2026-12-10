@@ -127,6 +127,7 @@ describe("recursive team oversight", () => {
 					"team_shutdown",
 					"team_spawn",
 					"team_update_teammates",
+					"team_reload_teammates",
 					"team_log",
 					"send_main_message",
 					"team_send_message",

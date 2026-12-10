@@ -31,11 +31,25 @@ export function composeResumptionMessage(teamName: string, teammateName: string,
  * @example composeSettingsMessage("thinking: high", []) // "Main changed your configuration: thinking: high. You continue in this conversation with these settings."
  */
 export function composeSettingsMessage(settings: string, stoppedTeams: ReadonlyArray<{ name: string; id: string }>): string {
-	const stopped = stoppedTeams.map((team) => `"${team.name}" (team ID: ${team.id})`).join(", ");
 	return [
 		`Main changed your configuration: ${settings}. You continue in this conversation with these settings.`,
-		stoppedTeams.length > 0 && `Your restart stopped the teams you manage: ${stopped}. Their teammates were idle, and their conversations are kept. Resume them with team_resume when you continue.`,
+		stoppedTeamsSentence(stoppedTeams),
 	].filter(Boolean).join("\n\n");
+}
+
+/**
+ * Ground a reloaded teammate as team_resume grounds a resumed one, then name the teams it manages that the reload stopped.
+ * @example composeReloadMessage("review", "scout", undefined, undefined, []).startsWith('You are teammate "scout" on team "review".') // true
+ */
+export function composeReloadMessage(teamName: string, teammateName: string, lastActivity: string | undefined, instructions: string | undefined, stoppedTeams: ReadonlyArray<{ name: string; id: string }>): string {
+	return [composeResumptionMessage(teamName, teammateName, lastActivity, instructions), stoppedTeamsSentence(stoppedTeams)].filter(Boolean).join("\n\n");
+}
+
+/** @example stoppedTeamsSentence([]) // undefined */
+function stoppedTeamsSentence(stoppedTeams: ReadonlyArray<{ name: string; id: string }>): string | undefined {
+	if (stoppedTeams.length === 0) return undefined;
+	const stopped = stoppedTeams.map((team) => `"${team.name}" (team ID: ${team.id})`).join(", ");
+	return `Your restart stopped the teams you manage: ${stopped}. Their teammates were idle, and their conversations are kept. Resume them with team_resume when you continue.`;
 }
 
 /** What main's start did with one of its teams that its last stop interrupted. */

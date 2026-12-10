@@ -1146,3 +1146,178 @@ realPi("team_resume changes stopped teammates as they resume", () => {
 		});
 	});
 });
+
+realPi("team_reload_teammates restarts live teammates with their settings unchanged", () => {
+	const idleInstruction = "Reloaded teammates are idle, in their own conversations with their settings unchanged. Use team_send_message to start work.";
+
+	test("an idle teammate reloads into a new Pi on its own session, with its settings and history kept, and comes back idle", async () => {
+		await withMain(async (main, directory) => {
+			const recorder = writeProcessIdRecorder(directory);
+			await main.spawn(false, [{ name: "x", extensionPaths: [recorder.extensionPath] }, { name: "y" }]);
+			const before = await finishFirstTurns(main, ["x", "y"]);
+			const original = before.get("x")!;
+			const oldProcessId = Number(fs.readFileSync(recorder.processIdFile, "utf8"));
+			const result = await main.execute("team_reload_teammates", { teammates: ["x"] });
+			assert.deepEqual(JSON.parse(result.content[0]!.text).teammates, [{ name: "x", teammateId: original.teammate.teammateId, live: true, active: false, interrupted: false, contextRestored: true }]);
+			assert.equal(result.details.instruction, idleInstruction);
+			assert.notEqual(Number(fs.readFileSync(recorder.processIdFile, "utf8")), oldProcessId, "The reload must start a new Pi process.");
+			assert.throws(() => process.kill(oldProcessId, 0), { code: "ESRCH" }, "The old Pi process must be gone.");
+			await Bun.sleep(300);
+			assert.equal(main.requestsFor("x").length, 1, "Without resumptionPrompt the reloaded teammate must stay idle.");
+			const after = await main.listed();
+			assert.deepEqual([after.teammateId, after.model, after.thinking, after.extensionPaths, after.live, after.active], [original.teammate.teammateId, "local/a", "low", [recorder.extensionPath], true, false]);
+			assert.deepEqual(fs.readFileSync(after.sessionFile).subarray(0, original.sessionBytes.length), original.sessionBytes, "The saved history must stay byte-identical.");
+			assert.equal(sessionEntries(after.sessionFile).slice(original.sessionBytes.toString().trim().split("\n").length).some((entry) => entry.type === "model_change" || entry.type === "thinking_level_change"), false, "A reload must not record a settings change.");
+			await main.execute("team_send_message", { targets: ["x"], message: "After the reload." });
+			await main.waitFor("the reloaded teammate's next turn", () => main.requestsFor("x").length === 2);
+			const next = main.requestsFor("x")[1]!;
+			assert.deepEqual([next.model, next.reasoning_effort], ["a", "low"]);
+			assert.match(conversationText(next), /Answer\.[\s\S]*Done\.[\s\S]*You are teammate "x" on team "update"\. This session has resumed\.[\s\S]*After the reload\./, "The reloaded teammate continues its conversation after the dated grounding.");
+			assert.doesNotMatch(conversationText(next), /Main changed your configuration/);
+			assert.equal(main.requestsFor("y").length, 1, "The other teammate is untouched.");
+			assert.equal((await main.listed("y")).teammateId, before.get("y")!.teammate.teammateId);
+		});
+	});
+
+	test("resumptionPrompt arrives after the dated grounding and starts the reloaded teammate's turn", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false);
+			await finishFirstTurns(main);
+			const result = await main.execute("team_reload_teammates", { teammates: ["x"], resumptionPrompt: "Check the new extension." });
+			assert.equal(result.details.instruction, "Reloaded teammates started work on resumptionPrompt, in their own conversations with their settings unchanged.");
+			await main.waitFor("the prompted turn", () => main.requestsFor("x").length === 2);
+			assert.match(conversationText(main.requestsFor("x")[1]!), /Done\.[\s\S]*This session has resumed\.[\s\S]*Current time: [\s\S]*Check the new extension\./);
+		});
+	});
+
+	test("a busy teammate refuses the call and nothing is reloaded; interrupt: true stops its run and reloads it", async () => {
+		await withMain(async (main, directory) => {
+			const recorder = writeProcessIdRecorder(directory);
+			await main.spawn(false, [{ name: "x", extensionPaths: [recorder.extensionPath] }, { name: "y" }]);
+			await finishFirstTurns(main, ["x", "y"]);
+			const yBefore = await main.listed("y");
+			await holdBusyRun(main);
+			const processId = fs.readFileSync(recorder.processIdFile, "utf8");
+			await assert.rejects(main.execute("team_reload_teammates", { teammates: ["y", "x"] }), {
+				message: 'Teammate "x" is working or has messages waiting. Nothing was reloaded. Wait until it is idle, or pass interrupt: true to stop its run and reload it now.',
+			});
+			assert.equal(fs.readFileSync(recorder.processIdFile, "utf8"), processId, "A refused call must not restart the busy teammate.");
+			assert.deepEqual(await main.listed("y"), yBefore, "A refused call must not reload any other selected teammate.");
+			const result = await main.execute("team_reload_teammates", { teammates: ["x"], interrupt: true });
+			const [row] = result.details.teammates as Array<{ interrupted: boolean; active: boolean }>;
+			assert.deepEqual([row!.interrupted, row!.active], [true, false]);
+			assert.equal(result.details.instruction, `${idleInstruction} Interrupted teammates were told their run was stopped; tell each one what to continue.`);
+			assert.notEqual(fs.readFileSync(recorder.processIdFile, "utf8"), processId);
+			main.release();
+			await main.execute("team_send_message", { targets: ["x"], message: "Continue." });
+			await main.waitFor("the next turn", () => main.requestsFor("x").length === 3);
+			assert.match(conversationText(main.requestsFor("x")[2]!), /Main interrupted your run to reload your Pi process\. Your conversation continues after the restart\.[\s\S]*This session has resumed\./);
+		});
+	});
+
+	test("a held settings update refuses an interrupting reload and points to team_update_teammates", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false);
+			await finishFirstTurns(main);
+			await holdBusyRun(main);
+			await main.execute("team_update_teammates", { teammates: [{ teammate: "x", thinking: "high" }] });
+			await assert.rejects(main.execute("team_reload_teammates", { teammates: ["x"], interrupt: true }), {
+				message: 'Teammate "x" has a held settings update (thinking: high). Nothing was reloaded. A reload keeps settings unchanged, so call team_update_teammates with interrupt: true to apply the update now, or wait for its run to settle.',
+			});
+			assert.equal((await main.listed()).thinking, "low");
+		});
+	});
+
+	test("a managing teammate's working teammates refuse the call even with interrupt: true", async () => {
+		await withMain(async (main) => {
+			await main.spawn(false, [{ name: "x", canManageOwnTeams: true }]);
+			const { teammate } = (await finishFirstTurns(main)).get("x")!;
+			storeManagedTeam(main, teammate.teammateId, true, "live");
+			const refusal = `Teammate "x" has active teammates: "w" on team "sub". Nothing was reloaded. Ask it to soft-pause them, because you want to reload its process without cutting them off. interrupt: true does not override this. Once it reports them all idle, call team_reload_teammates again.`;
+			await assert.rejects(main.execute("team_reload_teammates", { teammates: ["x"] }), { message: refusal });
+			await assert.rejects(main.execute("team_reload_teammates", { teammates: ["x"], interrupt: true }), { message: refusal });
+			storeManagedTeam(main, teammate.teammateId, false, "live");
+			await main.execute("team_reload_teammates", { teammates: ["x"] });
+			await main.execute("team_send_message", { targets: ["x"], message: "Continue." });
+			await main.waitFor("the manager's next turn", () => main.requestsFor("x").length === 2);
+			assert.match(conversationText(main.requestsFor("x")[1]!), /This session has resumed\.[\s\S]*Your restart stopped the teams you manage: "sub" \(team ID: [^)]+-sub\)\./);
+		});
+	});
+
+	test("an extension that now fails to load stops the teammate and tells main to resume it", async () => {
+		await withMain(async (main, directory) => {
+			const extensionPath = path.join(directory, "fatal-update.ts");
+			fs.writeFileSync(extensionPath, "export default () => {};\n");
+			await main.spawn(false, [{ name: "x", extensionPaths: [extensionPath] }]);
+			const { teammate } = (await finishFirstTurns(main)).get("x")!;
+			writeFatalUpdate(directory);
+			const message = await main.execute("team_reload_teammates", { teammates: ["x"] }).then(() => assert.fail("The broken extension must stop the new Pi before it registers."), (error: Error) => error.message);
+			const [header, cause] = message.split("\n");
+			assert.equal(header, 'The reload of teammate "x" on team "update" (team ID: update-main-update) failed before the new Pi registered.');
+			assert.equal(cause, "Cause: x exited (code=1, signal=null)");
+			assert.match(message, new RegExp(`Pi startup output:\\nError: Failed to load extension[^\\n]*${fatalUpdateMarker}`));
+			assert.equal(message.split("\n").at(-1), "The teammate is stopped. Use team_resume to restart it.");
+			const { word, phrase } = await main.statusOf();
+			assert.deepEqual({ word, phrase }, { word: "stopped", phrase: "Reload failed to start" });
+			const after = await main.listed();
+			assert.deepEqual([after.live, after.teammateId, after.extensionPaths], [false, teammate.teammateId, [extensionPath]]);
+		});
+	});
+
+	test("a stopped teammate or team refuses the call and points to team_resume", async () => {
+		await withMain(async (main, directory) => {
+			const recorder = writeProcessIdRecorder(directory);
+			await main.spawn(false, [{ name: "x", extensionPaths: [recorder.extensionPath] }, { name: "y" }]);
+			await finishFirstTurns(main, ["x", "y"]);
+			const yBefore = await main.listed("y");
+			killOwnTeammate(recorder.processIdFile);
+			await main.waitFor("the killed teammate to stop", async () => !(await main.listed()).live);
+			await assert.rejects(main.execute("team_reload_teammates", { teammates: ["y", "x"] }), {
+				message: 'Teammate "x" is stopped. Nothing was reloaded. Use team_resume to restart it.',
+			});
+			assert.deepEqual(await main.listed("y"), yBefore);
+			const teamId = savedTeam(main).id;
+			await main.execute("team_shutdown", { team: teamName });
+			await assert.rejects(main.execute("team_reload_teammates", { team: teamName, teammates: ["x"] }), {
+				message: `Team "${teamName}" (team ID: ${teamId}) is stopped. Use team_resume to restart its teammates.`,
+			});
+		});
+	});
+});
+
+realPi("team_resume refuses a resumptionPrompt for a named running teammate (#96)", () => {
+	test("nothing is resumed and the running teammate gets nothing; a stopped teammate named alone still resumes with the prompt", async () => {
+		await withMain(async (main, directory) => {
+			const recorder = writeProcessIdRecorder(directory);
+			await main.spawn(false, [{ name: "x" }, { name: "y", extensionPaths: [recorder.extensionPath] }]);
+			await finishFirstTurns(main, ["x", "y"]);
+			killOwnTeammate(recorder.processIdFile);
+			await main.waitFor("the killed teammate to stop", async () => !(await main.listed("y")).live);
+			await assert.rejects(main.execute("team_resume", { team: teamName, teammates: ["y", "x"], resumptionPrompt: "Go." }), {
+				message: 'Teammate "x" is running, so it would not receive resumptionPrompt. Nothing was resumed. Send it the instructions with team_send_message, and leave it out of teammates.',
+			});
+			await Bun.sleep(300);
+			assert.equal((await main.listed("y")).live, false, "The stopped teammate in the refused call must not resume.");
+			assert.deepEqual([main.requestsFor("x").length, main.requestsFor("y").length], [1, 1]);
+			await main.execute("team_resume", { team: teamName, teammates: ["y"], resumptionPrompt: "Go." });
+			await main.waitFor("the resumed teammate's prompted turn", () => main.requestsFor("y").length === 2);
+			assert.match(conversationText(main.requestsFor("y")[1]!), /This session has resumed\.[\s\S]*Go\./);
+			assert.equal(main.requestsFor("x").length, 1);
+		});
+	});
+
+	test("with teammates omitted, a running teammate is left as it is and the stopped one resumes with the prompt", async () => {
+		await withMain(async (main, directory) => {
+			const recorder = writeProcessIdRecorder(directory);
+			await main.spawn(false, [{ name: "x" }, { name: "y", extensionPaths: [recorder.extensionPath] }]);
+			await finishFirstTurns(main, ["x", "y"]);
+			killOwnTeammate(recorder.processIdFile);
+			await main.waitFor("the killed teammate to stop", async () => !(await main.listed("y")).live);
+			await main.execute("team_resume", { team: teamName, resumptionPrompt: "Go." });
+			await main.waitFor("the resumed teammate's prompted turn", () => main.requestsFor("y").length === 2);
+			assert.match(conversationText(main.requestsFor("y")[1]!), /Go\./);
+			await Bun.sleep(300);
+			assert.equal(main.requestsFor("x").length, 1, "The running teammate is left as it is.");
+		});
+	});
+});
