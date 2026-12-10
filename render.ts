@@ -184,9 +184,13 @@ function headerLine(theme: ThemeLike, label: string, target: string, stats: stri
 	return `${stackPrefix(theme)}${callBody(theme, label, target, stats)}`;
 }
 
-function errorLines(theme: ThemeLike, body: string, errorText: string): string[] {
-	const firstLine = errorText.split(/\r?\n/)[0] || "failed";
-	return [`${stackPrefix(theme)}${body}${dimDot(theme)}${theme.fg("error", firstLine)}`];
+/** A failed call: its header behind a red bullet with the error's first line, and the rest under the label when expanded. */
+function errorLines(theme: ThemeLike, body: string, errorText: string, expanded: boolean): TeamLine[] {
+	const bullet = glyphs().bullet;
+	const [firstLine, ...rest] = errorText.split(/\r?\n/);
+	const header = `${theme.fg("error", bullet)}${body}${dimDot(theme)}${theme.fg("error", firstLine || "failed")}`;
+	const indent = " ".repeat(visibleLength(bullet));
+	return [header, ...(expanded ? rest : []).map((line) => ({ prefix: indent, text: theme.fg("error", line) }))];
 }
 
 /**
@@ -369,10 +373,11 @@ export function teamListLines(theme: ThemeLike, teamViews: TeamListTeamView[], r
 	return [header, ...rows];
 }
 
-/** The dim "N more lines · ctrl+o to expand" footer under a collapsed body. */
-function expandHint(theme: ThemeLike, hidden: number): string {
+/** The dim "N more lines · ctrl+o to expand" footer under a collapsed body. Without a count, "more lines" alone. */
+function expandHint(theme: ThemeLike, hidden?: number): string {
 	const g = glyphs();
-	return theme.fg("dim", `${g.ellipsis} ${hidden} more line${hidden === 1 ? "" : "s"}${g.dot}ctrl+o to expand`);
+	const amount = hidden === undefined ? "more lines" : `${hidden} more line${hidden === 1 ? "" : "s"}`;
+	return theme.fg("dim", `${g.ellipsis} ${amount}${g.dot}ctrl+o to expand`);
 }
 
 function quotedBody(theme: ThemeLike, message: string, options: { lineLimit: number; barToken: string; indent?: string }): TeamLine[] {
@@ -794,27 +799,49 @@ export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails,
 	].join("");
 }
 
+/**
+ * The message's first `length` characters, ending at whitespace when there is any, so the cut never splits a word or a link's URL.
+ * @example sourceHead("one two three", 9) // "one two"
+ */
+function sourceHead(message: string, length: number): string {
+	if (message.length <= length) return message;
+	const head = message.slice(0, length);
+	const boundary = head.search(/\s\S*$/);
+	return boundary > 0 ? head.slice(0, boundary) : head;
+}
+
+/**
+ * Renders only as much source as fills the collapsed preview (pi-simple-team#76): Markdown cut off below never styles the shown lines.
+ * `hidden` counts the rendered lines left out when the whole message was rendered; it is undefined when the source was cut first.
+ */
+function previewMarkdownLines(message: string, width: number, markdownTheme: MarkdownTheme): { lines: string[]; hidden?: number } {
+	for (let length = (SEND_PREVIEW_LINES + 1) * width; ; length *= 2) {
+		const head = sourceHead(message, length);
+		const lines = new Markdown(head, 0, 0, markdownTheme).render(width);
+		const shown = lines.slice(0, SEND_PREVIEW_LINES);
+		if (head === message) return { lines: shown, hidden: lines.length - shown.length };
+		if (lines.length > SEND_PREVIEW_LINES) return { lines: shown };
+	}
+}
+
 /** A header over a quote-barred Markdown body, previewing SEND_PREVIEW_LINES body lines unless expanded. */
 class QuotedMarkdownView {
-	private md: Markdown;
 	private barWidth: number;
 	private cachedWidth?: number;
 	private cachedLines?: string[];
 
 	constructor(
 		private readonly headerStr: string,
-		messageText: string,
+		private readonly messageText: string,
 		private readonly barStr: string,
-		mdTheme: MarkdownTheme,
+		private readonly mdTheme: MarkdownTheme,
 		private readonly expanded: boolean,
 		private readonly theme: ThemeLike,
 	) {
 		this.barWidth = visibleLength(barStr);
-		this.md = new Markdown(messageText, 0, 0, mdTheme);
 	}
 
 	invalidate(): void {
-		this.md.invalidate();
 		this.cachedWidth = undefined;
 		this.cachedLines = undefined;
 	}
@@ -823,10 +850,11 @@ class QuotedMarkdownView {
 		if (this.cachedLines && this.cachedWidth === width) return this.cachedLines;
 		const header = clipToWidth(this.headerStr, width);
 		const bodyWidth = Math.max(1, width - this.barWidth);
-		const barred = this.md.render(bodyWidth).map((line) => clipToWidth(`${this.barStr}${line}`, width));
-		const shown = this.expanded ? barred : barred.slice(0, SEND_PREVIEW_LINES);
-		const hidden = barred.length - shown.length;
-		if (hidden > 0) shown.push(clipToWidth(`${this.barStr}${expandHint(this.theme, hidden)}`, width));
+		const body = this.expanded
+			? { lines: new Markdown(this.messageText, 0, 0, this.mdTheme).render(bodyWidth), hidden: 0 }
+			: previewMarkdownLines(this.messageText, bodyWidth, this.mdTheme);
+		const shown = body.lines.map((line) => clipToWidth(`${this.barStr}${line}`, width));
+		if (body.hidden !== 0) shown.push(clipToWidth(`${this.barStr}${expandHint(this.theme, body.hidden)}`, width));
 		this.cachedLines = [header, ...shown];
 		this.cachedWidth = width;
 		return this.cachedLines;
@@ -953,7 +981,7 @@ export function renderTeamToolResult(
 ): QuotedMarkdownView | TeamLines {
 	const args = (context?.args ?? {}) as Record<string, unknown>;
 	if (context?.isError || result?.isError) {
-		return new TeamLines(errorLines(theme, callBodyFor(tool, theme, args, roster), textContent(result)), options.expanded ? "wrap" : "clip");
+		return new TeamLines(errorLines(theme, callBodyFor(tool, theme, args, roster), textContent(result), options.expanded), options.expanded ? "wrap" : "clip");
 	}
 	const details = (result?.details ?? {}) as Record<string, unknown>;
 	if (markdownTheme && tool === "team_send_message") {
@@ -996,7 +1024,7 @@ export function renderContextUsageCall(theme: ThemeLike, context: ToolRenderCont
 
 export function renderContextUsageResult(result: { isError?: boolean; content?: unknown }, options: { expanded: boolean }, theme: ThemeLike, context: ToolRenderContextLike, selfName: string, roster: string[]): TeamLines {
 	const mode = options.expanded ? "wrap" : "clip";
-	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, callBody(theme, "Context Window Usage", ""), textContent(result)), mode);
+	if (context?.isError || result?.isError) return new TeamLines(errorLines(theme, callBody(theme, "Context Window Usage", ""), textContent(result), options.expanded), mode);
 	return new TeamLines(contextUsageLines(theme, textContent(result), selfName, roster), mode);
 }
 
@@ -1012,9 +1040,70 @@ export function renderTeamMessage(message: { details?: unknown }, options: { exp
 }
 
 /** One team message across chat rebuilds: its sender's own team, name, send time and text. */
-function teamMessageKey(message: { details?: unknown }): string {
+export function teamMessageKey(message: { details?: unknown }): string {
 	const details = message.details as TeamMessageDetails;
 	return [details.team, details.from, details.sentAt, details.message].join("\0");
+}
+
+/** One notice that has no details, across chat rebuilds: its send time and text. */
+export function contentMessageKey(message: { content?: unknown; timestamp?: number }): string {
+	return `${message.timestamp}\0${String(message.content)}`;
+}
+
+/** What a reattach notice says, read back from the text `composeReattachmentMessage` wrote. */
+export interface ReattachedNotice {
+	teams: Array<{ name: string; teammates: string[] }>;
+	working: number;
+	inPanes: number;
+	/** The first line of each `Could not reattach team …` paragraph. */
+	failures: string[];
+}
+
+const REATTACHED_TEAM_LINE = /^Team "(.+)" \(team ID: [^)]+\): (.+)\.$/;
+const WORKING_PREFIX = "These were working when your session stopped: ";
+const IN_PANES_PREFIX = "Not reattached, because a Herdr pane teammate may still be running in its pane: ";
+const FAILURE_PREFIX = "Could not reattach team ";
+
+/**
+ * Reads a reattach notice's text. Any other text is not a notice.
+ * @example parseReattachedNotice('Team "r" (team ID: m-r): a, b.\n\nThese were working when your session stopped: a (team "r"). Message each one to continue.') // { teams: [{ name: "r", teammates: ["a", "b"] }], working: 1, inPanes: 0, failures: [] }
+ * @example parseReattachedNotice("hello") // undefined
+ */
+export function parseReattachedNotice(text: string): ReattachedNotice | undefined {
+	const lines = text.split("\n");
+	const teams = lines.flatMap((line) => {
+		const match = REATTACHED_TEAM_LINE.exec(line);
+		return match ? [{ name: match[1]!, teammates: match[2]!.split(", ") }] : [];
+	});
+	const listedCount = (prefix: string): number => (lines.find((line) => line.startsWith(prefix))?.match(/ \(team "/g) ?? []).length;
+	const notice = { teams, working: listedCount(WORKING_PREFIX), inPanes: listedCount(IN_PANES_PREFIX), failures: lines.filter((line) => line.startsWith(FAILURE_PREFIX)) };
+	return notice.teams.length + notice.working + notice.inPanes + notice.failures.length > 0 ? notice : undefined;
+}
+
+/**
+ * Main's reattach notice as one Team header: each team with its teammates in their hues, how many were working or left in their panes,
+ * and the full text quoted under Ctrl+O. A failed reattachment draws in the error look: a red bullet, the failure's first line in red when collapsed,
+ * and its paragraphs in red in the quoted text.
+ * Text that is not a notice returns undefined, so Pi draws its default box.
+ */
+export function renderReattachedMessage(message: { content?: unknown }, options: { expanded: boolean }, theme: ThemeLike, roster: string[] = []): TeamLines | undefined {
+	const text = typeof message.content === "string" ? message.content : "";
+	const notice = parseReattachedNotice(text);
+	if (!notice) return undefined;
+	const failure = notice.failures[0];
+	const stats = [
+		...notice.teams.map((team) => `${theme.fg("accent", team.name)} ${actorList(theme, team.teammates, roster, ", ")}`),
+		notice.working > 0 ? theme.fg("warning", `${notice.working} ${notice.working === 1 ? "was" : "were"} working`) : "",
+		notice.inPanes > 0 ? theme.fg("warning", `${notice.inPanes} left in ${notice.inPanes === 1 ? "its pane" : "their panes"}`) : "",
+		options.expanded ? "" : failure ? theme.fg("error", failure) : theme.fg("dim", "ctrl+o to read"),
+	];
+	const bullet = failure ? theme.fg("error", glyphs().bullet) : stackPrefix(theme);
+	const header = `${bullet}${callBody(theme, "Team Reattached", "", stats)}`;
+	if (!options.expanded) return new TeamLines([header], "clip");
+	const lines = text.split("\n");
+	const firstFailure = failure ? lines.indexOf(failure) : lines.length;
+	const body = lines.map((line, index) => (line && index >= firstFailure ? theme.fg("error", line) : line)).join("\n");
+	return new TeamLines([header, ...quotedBody(theme, body, { lineLimit: Number.POSITIVE_INFINITY, barToken: "muted" })], "wrap");
 }
 
 /**
@@ -1023,22 +1112,23 @@ function teamMessageKey(message: { details?: unknown }): string {
  * rendering again with the new `expanded`, so the first render that sees a change clears every clicked flag.
  */
 // Remove when Pi ships click-toggle for custom messages: remotes-automation desks/2026-12-05-simple-team-81/PI-ISSUE-DRAFT.md
-export function clickToggledTeamMessages<Options extends { expanded: boolean }, Theme>(
-	render: (message: { details?: unknown }, options: Options, theme: Theme) => Component | undefined,
-): (message: { details?: unknown }, options: Options, theme: Theme) => Component | undefined {
+export function clickToggledTeamMessages<Message, Options extends { expanded: boolean }, Theme>(
+	render: (message: Message, options: Options, theme: Theme) => Component | undefined,
+	messageKey: (message: Message) => string,
+): (message: Message, options: Options, theme: Theme) => Component | undefined {
 	const clicked = new Set<string>();
 	let globalExpanded = false;
 	return (message, options, theme) => {
 		if (options.expanded !== globalExpanded) clicked.clear();
 		globalExpanded = options.expanded;
-		const view = (): Component | undefined => render(message, { ...options, expanded: options.expanded || clicked.has(teamMessageKey(message)) }, theme);
+		const view = (): Component | undefined => render(message, { ...options, expanded: options.expanded || clicked.has(messageKey(message)) }, theme);
 		const initial = view();
 		if (!initial) return undefined;
 		const holder = new Container();
 		holder.addChild(initial);
 		return new MouseRegion(holder, (event) => {
 			if (event.type !== "click" || event.button !== "left") return undefined;
-			const key = teamMessageKey(message);
+			const key = messageKey(message);
 			if (!clicked.delete(key)) clicked.add(key);
 			holder.clear();
 			holder.addChild(view()!);

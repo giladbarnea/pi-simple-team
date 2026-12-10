@@ -39,7 +39,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@giladbarnea/pi-wake": "1.0.4",
+    "@giladbarnea/pi-wake": "1.0.9",
     "soft-skills": "2.1.6"
   },
   "bundledDependencies": [

@@ -105,14 +105,14 @@ test.each(["standalone first", "Team first"])("both packages preserve live remin
 	}
 });
 
-test.each(["unsteered", "steered"] as const)("Simple Team's bundled Pi Wake explains retired names in a %s turn and neither schedules nor cancels", async (turn) => {
-	const directory = mkdtempSync(join(tmpdir(), "pi-team-wake-retired-"));
+test("with Simple Team's bundled Pi Wake, old wake names get Pi's plain unknown-tool error and neither schedule nor cancel", async () => {
+	const directory = mkdtempSync(join(tmpdir(), "pi-team-wake-old-names-"));
 	const manager = SessionManager.inMemory(directory);
 	manager.appendCustomEntry("pi-simple-team-reminder", {
 		sessionId: manager.getSessionId(), id: "reminder-1", slug: "amber-badger", message: "Saved before the upgrade.",
 		armedAt: new Date(Date.now() - 60_000).toISOString(), wakeAt: new Date(Date.now() + 3_600_000).toISOString(), state: "pending",
 	});
-	const faux = fauxProvider({ models: [{ id: "retired-wake" }] });
+	const faux = fauxProvider({ models: [{ id: "old-wake-names" }] });
 	const modelRuntime = await ModelRuntime.create({ authPath: join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false });
 	modelRuntime.registerNativeProvider(faux.provider);
 	await modelRuntime.setRuntimeApiKey(faux.provider.id, "local-test");
@@ -121,30 +121,21 @@ test.each(["unsteered", "steered"] as const)("Simple Team's bundled Pi Wake expl
 	const { session } = await createAgentSession({ cwd: directory, agentDir: directory, model: faux.getModel(), modelRuntime, resourceLoader: loader, sessionManager: manager, settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }) });
 	const errors: unknown[] = [];
 	const oldNames = ["schedule_reminder", "list_reminders", "cancel_reminders"];
-	const explanations = [
-		"schedule_reminder was renamed to schedule_wake. Retry with schedule_wake and the same arguments. No wake was scheduled.",
-		"list_reminders was renamed to list_wakes. Retry with list_wakes and the same arguments.",
-		"cancel_reminders was renamed to cancel_wakes. Retry with cancel_wakes and the same arguments. Nothing was cancelled.",
-	];
 	const records = () => manager.getEntries().filter(entry => entry.type === "custom" && entry.customType === "pi-simple-team-reminder");
 	try {
 		await session.bindExtensions({ onError: (error) => errors.push(error) });
 		const registered = loader.getExtensions().extensions.flatMap(extension => [...extension.tools.keys()]);
 		assert.ok(["schedule_wake", "list_wakes", "cancel_wakes"].every(name => registered.includes(name)));
-		assert.ok(!oldNames.some(name => registered.includes(name)), "Retired names are not registered");
+		assert.ok(!oldNames.some(name => registered.includes(name)), "Old names are not registered");
 		const observed: string[] = [];
-		faux.setResponses([async () => {
-			if (turn === "steered") await session.steer("Continue checking the wake.");
-			return fauxAssistantMessage(oldNames.map((name, index) => fauxToolCall(name, [{ delayMinutes: 30, message: "Old tool." }, {}, { all: true }][index]!)));
-		}, context => {
-			if (turn === "steered") assert.match(JSON.stringify(context.messages.at(-1)), /Continue checking the wake\./, "Steering follows the tool results in the next request");
+		faux.setResponses([fauxAssistantMessage(oldNames.map((name, index) => fauxToolCall(name, [{ delayMinutes: 30, message: "Old tool." }, {}, { all: true }][index]!))), context => {
 			for (const message of context.messages) {
 				if (message.role === "toolResult" && oldNames.includes(message.toolName)) observed.push(message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n"));
 			}
-			return fauxAssistantMessage("I will use the new tools.");
+			return fauxAssistantMessage("Those tools do not exist.");
 		}]);
-		await session.prompt("Try the three retired names.");
-		assert.deepEqual(observed, explanations);
+		await session.prompt("Try the three old names.");
+		assert.deepEqual(observed, oldNames.map(name => `Tool ${name} not found`), "The model sees Pi's own error, unchanged");
 		assert.deepEqual(records().map(entry => (entry as { data: { state: string } }).data.state), ["pending"], "No wake scheduled and the saved wake not cancelled");
 		const saved = manager.getEntries().flatMap(entry => entry.type === "message" && entry.message.role === "toolResult" && oldNames.includes(entry.message.toolName) ? [entry.message.content] : []);
 		assert.deepEqual(saved, oldNames.map(name => [{ type: "text", text: `Tool ${name} not found` }]), "The saved transcript keeps Pi's own result");

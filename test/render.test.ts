@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Container, type TUI } from "@earendil-works/pi-tui";
+import { Container, Markdown, type TUI } from "@earendil-works/pi-tui";
 import { initTheme, ToolExecutionComponent, type ExtensionAPI, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { MarkdownTheme } from "@earendil-works/pi-tui";
 
@@ -14,6 +14,7 @@ import {
 	actorHueToken,
 	allTeamsStatusLines,
 	formatWordCount,
+	renderContextUsageResult,
 	renderTeamMessage,
 	renderTeamToolCall,
 	renderTeamToolResult,
@@ -1060,6 +1061,101 @@ describe("renderTeamMessage", () => {
 	});
 });
 
+describe("collapsed Markdown bodies render only what they show (issue 76)", () => {
+	const words = "word ".repeat(2000);
+	const boldMarkdownTheme = { ...identityMarkdownTheme, bold: (text: string) => `<b>${text}</b>` };
+	const message = (text: string) => ({ team: "demo", from: "reviewer", sentAt: "12:00:00", message: text });
+	const collapsed = (text: string, width = 80, markdownTheme: MarkdownTheme = boldMarkdownTheme) =>
+		renderTeamMessage({ details: message(text) }, { expanded: false }, identityTheme, markdownTheme)!.render(width);
+	const send = (text: string, expanded: boolean) => renderTeamToolResult(
+		"team_send_message", { details: { published: true } }, { expanded }, identityTheme, { args: { targets: ["builder"], message: text } }, boldMarkdownTheme,
+	).render(80);
+
+	test.each([
+		["Foo **bar ... baz", `Foo **bar ${words}baz** qux`, "Foo **bar"],
+		["Foo **bar baz ... qux**", `Foo **bar baz ${words}qux**`, "Foo **bar baz"],
+	])("an opening ** whose closing ** is cut off is literal, not bold: %s", (_example, text, shown) => {
+		for (const lines of [collapsed(text), send(text, false)]) {
+			expect(lines.join("\n")).not.toContain("<b>");
+			expect(lines[1]).toContain(shown);
+		}
+	});
+
+	test("a complete bold span above the cut still renders: Foo **bar baz** ... qux", () => {
+		for (const lines of [collapsed(`Foo **bar baz** ${words}qux`), send(`Foo **bar baz** ${words}qux`, false)]) {
+			expect(lines[1]).toContain("Foo <b>bar baz</b>");
+		}
+	});
+
+	test("a cut message shows three wrapped rows and a hint without a count", () => {
+		for (const width of [80, 40, 12]) {
+			const lines = collapsed(`Foo **bar ${words}baz**`, width);
+			expect(lines).toHaveLength(5);
+			for (const line of lines) expect(visibleLength(line)).toBeLessThanOrEqual(width);
+			expect(stripAnsi(lines[4]!)).toContain(`${g.ellipsis} more`);
+		}
+		expect(stripAnsi(collapsed(`Foo **bar ${words}baz**`, 40)[4]!)).toEndWith(`${g.ellipsis} more lines${g.dot}ctrl+o to expand`);
+	});
+
+	test("the shown rows wrap as they would in the full message", () => {
+		const text = `One plain paragraph ${words}`;
+		const full = renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(40);
+		expect(collapsed(text, 40).slice(0, 4)).toEqual(full.slice(0, 4));
+	});
+
+	test.each([
+		[60, 150],
+		[80, 168],
+	])("a complete link with a long URL inside the shown rows renders as its label (width %i, URL %i characters)", (width, urlLength) => {
+		const url = `https://github.com/${"a".repeat(urlLength - 19)}`;
+		for (let sentences = 0; sentences < 40; sentences++) {
+			const text = `${"Reviewed the change. ".repeat(sentences)}The [full diff](${url}) is small.\n\n${"More detail. ".repeat(100)}`;
+			const shown = collapsed(text, width).slice(1, 4);
+			const full = renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(width).slice(1, 4);
+			expect(shown.join("\n"), `${sentences} sentences`).not.toContain("](");
+			if (full.join("\n").includes("full diff is small.")) expect(shown, `${sentences} sentences`).toEqual(full);
+		}
+	});
+
+	test("a head that renders three rows or fewer grows until the shown rows fill", () => {
+		const text = `<!-- ${"c ".repeat(400)} -->\n\nVisible paragraph one.\n\nTwo.\n\nThree.\n\nFour.`;
+		const full = renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(60);
+		const lines = collapsed(text, 60);
+		expect(lines.join("\n")).toContain("Visible paragraph one.");
+		expect(lines.slice(0, 4)).toEqual(full.slice(0, 4));
+	});
+
+	test("a message the preview covers whole keeps the exact hidden count", () => {
+		const lines = collapsed("**one**\ntwo\nthree\nfour\nfive");
+		expect(lines[1]).toContain("<b>one</b>");
+		expect(lines[4]).toContain("2 more lines");
+	});
+
+	test("redraw cost: a 2,000-line message parses about a preview's worth of lines when collapsed", () => {
+		let codeSpans = 0;
+		const counting = { ...identityMarkdownTheme, code: (text: string) => { codeSpans++; return text; } };
+		const text = Array.from({ length: 2_000 }, (_, index) => `\`line ${index}\` text`).join("\n");
+		collapsed(text, 80, counting);
+		expect(codeSpans).toBeLessThanOrEqual(50);
+		codeSpans = 0;
+		renderTeamMessage({ details: message(text) }, { expanded: true }, identityTheme, counting)!.render(80);
+		expect(codeSpans).toBe(2_000);
+	});
+
+	test("the expanded view, the saved message and the model's copy stay byte-identical", () => {
+		const text = `Foo **bar ${words}baz** qux\n\n\`\`\`ts\nconst x = 1;\n\`\`\``;
+		const custom = { customType: "team-message", content: `[reviewer] ${text}`, display: true, details: message(text) };
+		const before = structuredClone(custom);
+		renderTeamMessage(custom, { expanded: false }, identityTheme, boldMarkdownTheme)!.render(80);
+		const expanded = renderTeamMessage(custom, { expanded: true }, identityTheme, boldMarkdownTheme)!.render(80);
+		expect(custom).toEqual(before);
+		const bar = `  ${g.codeBar} `;
+		const fullBody = new Markdown(text, 0, 0, boldMarkdownTheme).render(80 - visibleLength(bar)).map((line) => `${bar}${line}`);
+		expect(expanded.slice(1).map((line) => stripAnsi(line).trimEnd())).toEqual(fullBody.map((line) => stripAnsi(line).trimEnd()));
+		expect(expanded.join("\n")).toContain("<b>bar ");
+	});
+});
+
 describe("renderTeamToolResult", () => {
 	test("renders the call header with the error in red on failure", () => {
 		const component = renderTeamToolResult(
@@ -1072,6 +1168,78 @@ describe("renderTeamToolResult", () => {
 		const line = component.render(400)[0]!;
 		expect(line).toContain("Team Send");
 		expect(line).toContain("«error:Unknown teammate(s) in demo-team: main»");
+	});
+
+	describe("a failure: red bullet, first line red, the rest under Ctrl+O", () => {
+		const firstLine = 'team runtime rejected team_send_message: Unknown target "main".';
+		const errorText = `${firstLine}\nAvailable choices: renderer-mocks (team), mocks.\nPass the intended ID in targets.`;
+		const failedSend = (text: string, expanded: boolean) => renderTeamToolResult(
+			"team_send_message",
+			{ isError: true, content: [{ type: "text", text }] } as never,
+			{ expanded },
+			taggingTheme,
+			{ args: { targets: ["main"], message: "hi" }, isError: true },
+		);
+		const headerRow = `«error:${g.bullet}»«text:Team Send »«muted:${g.arrow} »«accent:main»«dim:${g.dot}»«muted:1 word»«dim:${g.dot}»«error:${firstLine}»`;
+
+		test("collapsed shows the bullet in error red and only the first line", () => {
+			expect(failedSend(errorText, false).render(400)).toEqual([headerRow]);
+		});
+
+		test("expanded shows every line, the rest in error red under the label", () => {
+			expect(failedSend(errorText, true).render(400)).toEqual([
+				headerRow,
+				"  «error:Available choices: renderer-mocks (team), mocks.»",
+				"  «error:Pass the intended ID in targets.»",
+			]);
+		});
+
+		test("a one-line error shows once when expanded", () => {
+			expect(failedSend(firstLine, true).render(400)).toEqual([headerRow]);
+		});
+
+		test("an expanded line too long for the width wraps under the label", () => {
+			const rows = renderTeamToolResult(
+				"team_send_message",
+				{ isError: true, content: [{ type: "text", text: `${firstLine}\n${"word ".repeat(20)}` }] } as never,
+				{ expanded: true },
+				identityTheme,
+				{ args: { targets: ["main"], message: "hi" }, isError: true },
+			).render(30);
+			const restRows = rows.slice(rows.findIndex((row) => row.startsWith("  word")));
+			expect(restRows.length).toBeGreaterThan(1);
+			for (const row of restRows) expect(row).toMatch(/^ {2}word/);
+		});
+
+		test("Context Window Usage fails the same way", () => {
+			const failed = (expanded: boolean) => renderContextUsageResult(
+				{ isError: true, content: [{ type: "text", text: "Context use is unknown.\nThe model reported no usage yet." }] },
+				{ expanded },
+				taggingTheme,
+				{ isError: true },
+				"main",
+				[],
+			).render(400);
+			const header = `«error:${g.bullet}»«text:Context Window Usage»«dim:${g.dot}»«error:Context use is unknown.»`;
+			expect(failed(false)).toEqual([header]);
+			expect(failed(true)).toEqual([header, "  «error:The model reported no usage yet.»"]);
+		});
+
+		test("a success row is unchanged", () => {
+			const rows = renderTeamToolResult(
+				"team_shutdown",
+				{ details: { teamName: "demo-team", agentContext: [{ name: "implementer", contextPercent: 40 }, { name: "reviewer" }] } },
+				{ expanded: true },
+				taggingTheme,
+				{ args: { team: "demo-team" } },
+				undefined,
+				["implementer", "reviewer"],
+			).render(400);
+			expect(rows).toEqual([
+				`«toolBullet:${g.bullet}»«text:Team Shutdown »«accent:demo-team»«dim:${g.dot}»«muted:2 teammates stopped»`,
+				"«muted:  └─ »«mdCode:implementer» «success:▄40%»«muted: context»«muted: · »«customMessageLabel:reviewer»",
+			]);
+		});
 	});
 
 	test("colors Team Send recipients when rendering a Markdown body", () => {
@@ -1357,7 +1525,7 @@ describe("teammate pane (issue 51)", () => {
 	type PaneResult = { text: string; details?: Record<string, unknown>; isError: boolean };
 
 	/** What Pi's own tool row draws in the teammate's pane: the pending call, or the call with its result. */
-	function teammatePane(toolName: string, args: Record<string, unknown>, result?: PaneResult): string {
+	function teammatePane(toolName: string, args: Record<string, unknown>, result?: PaneResult, expanded = false): string {
 		const component = new ToolExecutionComponent(
 			toolName,
 			`${toolName}-call`,
@@ -1369,6 +1537,7 @@ describe("teammate pane (issue 51)", () => {
 		);
 		component.markExecutionStarted();
 		if (result) component.updateResult({ content: [{ type: "text", text: result.text }], details: result.details ?? {}, isError: result.isError });
+		component.setExpanded(expanded);
 		return component.render(120).map(stripAnsi).join("\n");
 	}
 
@@ -1425,6 +1594,14 @@ describe("teammate pane (issue 51)", () => {
 		expect(pane).toContain(`Team Send ${g.arrow} main`);
 		expect(pane).toContain("The atlas is ready.");
 		expect(pane).not.toContain('"published"');
+	});
+
+	test("a teammate's failed send_main_message shows the first line collapsed and every line expanded", () => {
+		const failure = { text: "team runtime rejected send_main_message: 503 Main is restarting\nRetry in a few seconds.", isError: true };
+		const header = `● Team Send ${g.arrow} main · 4 words · team runtime rejected send_main_message: 503 Main is restarting`;
+
+		expect(teammatePane("send_main_message", { message: "The atlas is ready." }, failure).split("\n").slice(1)).toEqual([header]);
+		expect(teammatePane("send_main_message", { message: "The atlas is ready." }, failure, true).split("\n").slice(1)).toEqual([header, "  Retry in a few seconds."]);
 	});
 
 	test("a teammate's get_context_window_usage renders its own meter row under its own name", () => {

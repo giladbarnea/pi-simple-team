@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-10-20T13-26
+last_updated: 2026-12-07T18-00
 ---
 
 # Development
@@ -28,6 +28,15 @@ The extension has gained mild popularity recently with a few thousand monthly do
 Design the tool API as one cohesive interface. Related operations should share names, parameter shapes, defaults, behavior, and result structures wherever their purposes align. A caller who knows one operation should not need to relearn shared concepts for another. Differences must serve the operation's purpose, not its implementation.
 
 See [API review feedback](thoughts/26-09-13-team-tool-api/feedback.md) and [shared API rules](thoughts/26-09-13-team-tool-api/revision-playbook.md) for earlier reasoning about API consistency.
+
+### Hold every view to the same bar
+
+At every point and view, we consistently ensure that:
+1. All the relevant and helpful information about the entities in view is available
+2. But not any information beyond relevant and helpful
+3. Usability is great: it's intuitive to use and extract the added value it offers
+4. It's beautiful: the visual, content and information design is thought-of, balanced and precise
+5. Meta-item: items 1–4 are done well AND in a way that's unsurprising to a user that has used and viewed other states of the extension (consistency for least-surprise)
 
 ## Testing
 
