@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, test } from "bun:test";
+import { afterEach, beforeEach, describe, setSystemTime, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import teamExtension from "../index.ts";
 import { canonicalProjectDirectory, writeTeamManifest, type TeamManifest } from "../team-registry.ts";
@@ -13,6 +13,11 @@ type RegisteredTool = { name: string; execute: (id: string, params: JsonRecord, 
 type ListedTeam = { teamName: string; teamId: string; state: string; teammates: JsonRecord[] };
 
 const longPrompt = "Remember every detail of this mission. ".repeat(500);
+const fixtureShutdownAt = "2026-11-12T00:00:00.000Z";
+const retentionMilliseconds = 30 * 24 * 60 * 60 * 1_000;
+
+beforeEach(() => setSystemTime(new Date("2026-11-13T00:00:00.000Z")));
+afterEach(() => setSystemTime());
 
 /** Main's team_list over a project whose stored teams the test writes directly. */
 function startMain() {
@@ -29,14 +34,14 @@ function startMain() {
 		return { result, payload: JSON.parse(result.content[0]!.text) as { teams: ListedTeam[]; nextCursor?: string; dormantTeamsHidden?: number; instruction?: string } };
 	};
 	/** Stores team `index`, created `index` minutes after a fixed start, with one teammate holding a long prompt. */
-	const store = (index: number, state: "active" | "dormant", updatedAt = "2026-11-12T00:00:00.000Z"): void => {
+	const store = (index: number, state: "active" | "dormant", updatedAt = fixtureShutdownAt): void => {
 		const createdAt = new Date(Date.UTC(2026, 10, 1, 0, index)).toISOString();
 		const manifest: TeamManifest = {
 			version: 2, id: `list-main-team-${index}`, name: `team-${index}`, originMainSessionId: "list-main",
 			projectDirectory: canonicalProjectDirectory(projectDirectory), teamPrompt: longPrompt, showOnHerdrPanes: false,
 			members: [{ name: `mate-${index}`, systemPrompt: longPrompt, model: "fake/fake-model", thinking: "high", forkContext: false, canManageOwnTeams: false, showOnHerdrPane: false, live: false, active: false, teammateId: `session-${index}`, sessionFile: path.join(projectDirectory, `session-${index}.jsonl`), sessionMaterialized: true, extensionPaths: [projectDirectory] }],
 			state, createdAt, updatedAt,
-			...(state === "dormant" ? { shutdownAt: updatedAt, expiresAt: "2026-12-12T00:00:00.000Z" } : {}),
+			...(state === "dormant" ? { shutdownAt: updatedAt, expiresAt: new Date(Date.parse(updatedAt) + retentionMilliseconds).toISOString() } : {}),
 		};
 		writeTeamManifest(manifest);
 	};
@@ -77,6 +82,19 @@ describe("team_list shows short rows of active teams by default", () => {
 			assert.equal(detail.state, "dormant");
 			assert.equal((detail.teammates[0] as JsonRecord).systemPrompt, longPrompt, "team returns the full saved definition.");
 			await assert.rejects(main.list({ team: "team-9" }), /Unknown current-project team: "team-9"\. Call team_list with includeDormantTeams: true/);
+		} finally {
+			main.close();
+		}
+	});
+
+	test("includeDormantTeams hides a team 31 days after shutdown but keeps one just under 30 days", async () => {
+		setSystemTime(new Date("2026-12-13T00:00:00.000Z"));
+		const main = startMain();
+		try {
+			main.store(1, "dormant", fixtureShutdownAt);
+			main.store(2, "dormant", "2026-11-13T00:00:00.001Z");
+			const { payload } = await main.list({ includeDormantTeams: true });
+			assert.deepEqual(names(payload.teams), ["team-2"]);
 		} finally {
 			main.close();
 		}
