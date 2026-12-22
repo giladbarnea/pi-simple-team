@@ -768,9 +768,10 @@ function waitForFakePiProcessesToEnd(eventsPath: string): JsonRecord[] {
 	return survivors;
 }
 
+/** The records of a fake's log. A fake may be appending meanwhile, and Linux can show part of an append, so a last line without its newline is not a record yet. */
 function lines(filePath: string): JsonRecord[] {
 	if (!fs.existsSync(filePath)) return [];
-	return fs.readFileSync(filePath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as JsonRecord);
+	return fs.readFileSync(filePath, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line) as JsonRecord);
 }
 
 async function waitFor(predicate: () => boolean, timeoutMilliseconds = 2_000): Promise<void> {
