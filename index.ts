@@ -705,6 +705,7 @@ function cliModelForTeammate(name: string, model: string | undefined, provider: 
 
 function prepareTeammateDefinition(spec: Teammate, availableModels: readonly ModelReference[]): Teammate {
 	const cli = checkedPiCliArgs(spec, spec.piCliArgs ?? [], spec);
+	validateExtensionPaths(spec.extensionPaths ?? []);
 	const model = cli.model !== undefined || cli.provider !== undefined
 		? cliModelForTeammate(spec.name, cli.model ?? spec.model, cli.provider, availableModels)
 		: spec.model;
@@ -717,7 +718,6 @@ function createTeammateState(teammateSpec: Teammate, attachment?: ReturnType<typ
 	const teammateName = compactName(teammateSpec.name);
 	const thinking = teammateSpec.thinking ?? defaultThinkingLevel;
 	const extensionPaths = teammateSpec.extensionPaths ?? [];
-	validateExtensionPaths(extensionPaths);
 	let resolveReady: (() => void) | undefined;
 	let rejectReady: ((error: Error) => void) | undefined;
 	const ready = new Promise<void>((resolve, reject) => {
@@ -1923,7 +1923,10 @@ export default function (pi: ExtensionAPI) {
 			} catch (error) {
 				return herdrRefusal(error);
 			}
-			for (const member of current.members.filter(({ name }) => interrupted.teammates.includes(name))) checkedPiCliArgs(member, member.piCliArgs ?? []);
+			for (const member of current.members.filter(({ name }) => interrupted.teammates.includes(name))) {
+				checkedPiCliArgs(member, member.piCliArgs ?? []);
+				validateExtensionPaths(member.extensionPaths ?? []);
+			}
 			team = restoreTeamState(owner, pi, workingChanged, parentPiCommand, current, lease);
 			team.parentSession = parentSession;
 			teams.set(team.id!, team);
@@ -2204,8 +2207,12 @@ export default function (pi: ExtensionAPI) {
 						if (existingTeam?.members.get(name)?.alive) throw new Error(`Teammate "${name}" is running. Use team_update_teammates to change a live teammate.`);
 						if (!requestedNames.includes(name)) throw new Error(`Teammate "${name}" is not selected for this resume. Add it to teammates, or omit teammates to resume every stopped teammate.`);
 					}
-					for (const member of current.members.filter((member) => requestedNames.includes(member.name) && !existingTeam?.members.get(member.name)?.alive && !updates.has(member.name))) {
-						checkedPiCliArgs(member, member.piCliArgs ?? []);
+					for (const member of current.members.filter((member) => requestedNames.includes(member.name) && !existingTeam?.members.get(member.name)?.alive)) {
+						const settings = updates.get(member.name)?.settings;
+						if (!settings) checkedPiCliArgs(member, member.piCliArgs ?? []);
+						// A failed resume in a running team leaves its new paths on the teammate, ahead of the manifest.
+						const saved = existingTeam?.members.get(member.name) ?? member;
+						validateExtensionPaths(settings?.extensionPaths ?? saved.extensionPaths ?? []);
 					}
 					if (lease) await ensureCallbackServer();
 					team = existingTeam ?? restoreTeamState(owner, pi, workingChanged, parentPiCommand, current, lease!);

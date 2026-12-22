@@ -2146,6 +2146,119 @@ test("explicit teammate extensions survive shutdown and resume alongside discove
 	}
 });
 
+/** Team "renamed" is dormant: "current" and "retired" were spawned with an extension whose folder is then renamed, and "healthy" has none. Main last ran only `running`. */
+async function stopTeamAndRenameItsExtension(root: string, host: ExtensionHost, running: string[]): Promise<{ oldPath: string; newPath: string }> {
+	const [oldPath, newPath] = ["old-name", "new-name"].map((folder) => path.join(root, folder, "index.ts"));
+	fs.mkdirSync(path.dirname(oldPath));
+	fs.writeFileSync(oldPath, "export default function () {}\n");
+	const teammate = { systemPrompt: "Wait.", model: "fake/fake-model" };
+	await host.execute("team_spawn", { teamName: "renamed", startIdle: true, commonPrompt: "Wait.", teammates: [{ ...teammate, name: "current", extensionPaths: [oldPath] }, { ...teammate, name: "retired", extensionPaths: [oldPath] }, { ...teammate, name: "healthy" }] });
+	await host.execute("team_shutdown", { team: "renamed" });
+	await host.execute("team_resume", { team: "renamed", teammates: running, startIdle: true });
+	await host.shutdown("quit");
+	fs.renameSync(path.dirname(oldPath), path.dirname(newPath));
+	return { oldPath, newPath };
+}
+
+const missingExtension = (extensionPath: string): string => `Teammate extension must be an existing absolute path: ${extensionPath}`;
+
+async function savedExtensionPaths(host: ExtensionHost, member: string): Promise<unknown> {
+	return listedMember(await host.execute("team_list", { includeDormantTeams: true }), "main-renames-renamed", member)?.extensionPaths;
+}
+
+test("a stale extension path on a retired teammate blocks neither resuming a repaired teammate nor reattaching it (issue 99)", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const start = async (): Promise<ExtensionHost> => {
+			const host = new ExtensionHost(teamExtension, makeContext("main-renames", projectDirectory));
+			hosts.push(host);
+			await host.start();
+			return host;
+		};
+		const { oldPath, newPath } = await stopTeamAndRenameItsExtension(root, await start(), ["current"]);
+		let seen = readFakePiInvocations(root).length;
+		const launches = (): FakePiInvocation[] => {
+			const added = readFakePiInvocations(root).slice(seen);
+			seen += added.length;
+			return added;
+		};
+
+		const second = await start();
+		assert.match(second.mainMessages.join("\n"), new RegExp(`Could not reattach team "renamed" .*${missingExtension(oldPath)}`), "A teammate being reattached must not start without its extension.");
+		assert.deepEqual(launches(), []);
+
+		await second.execute("team_resume", { team: "renamed", teammates: ["current"], startIdle: true, teammateUpdates: [{ teammate: "current", extensionPaths: [newPath] }] });
+		const [resumed, ...others] = launches();
+		assert.deepEqual([resumed?.member, others.length], ["current", 0], "Only the selected teammate starts.");
+		assert.ok(resumed!.args.includes(newPath) && !resumed!.args.includes(oldPath), `The replacement path must be the one Pi loads: ${resumed!.args}`);
+		assert.deepEqual([await savedExtensionPaths(second, "current"), await savedExtensionPaths(second, "retired")], [[newPath], [oldPath]], "The retired teammate's record stays as saved.");
+
+		await second.shutdown("quit");
+		const third = await start();
+		assert.deepEqual(third.mainMessages, [`${reattachedIntroduction}\nTeam "renamed" (team ID: main-renames-renamed): current.`]);
+		assert.deepEqual(launches().map(({ member }) => member), ["current"]);
+	});
+}, (6 + 1) * fakePiLaunchBudgetMilliseconds);
+
+for (const teamIs of ["stopped", "running"] as const) {
+	test(`resuming a teammate with a stale extension path in a ${teamIs} team is refused before anything starts, unless the update replaces the path`, async () => {
+		await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+			const first = new ExtensionHost(teamExtension, makeContext("main-renames", projectDirectory));
+			await first.start();
+			const { oldPath, newPath } = await stopTeamAndRenameItsExtension(root, first, ["healthy"]);
+			const host = new ExtensionHost(teamExtension, makeContext("main-renames", projectDirectory));
+			hosts.push(host);
+			await host.start();
+			assert.match(host.mainMessages.join("\n"), /Team "renamed" .*: healthy\./, "The healthy teammate reattaches beside two stale records.");
+			if (teamIs === "stopped") await host.execute("team_shutdown", { team: "renamed" });
+			const before = readFakePiInvocations(root).length;
+
+			for (const teammateUpdates of [undefined, [{ teammate: "retired", thinking: "high" }]]) {
+				await assert.rejects(host.execute("team_resume", { team: "renamed", teammates: ["healthy", "retired"], startIdle: true, teammateUpdates }), { message: missingExtension(oldPath) });
+			}
+			assert.equal(readFakePiInvocations(root).length, before, "No teammate of the refused batch may start.");
+			const listed = await host.execute("team_list", { includeDormantTeams: true });
+			assert.deepEqual((listedTeam(listed, "main-renames-renamed")?.teammates as JsonRecord[]).map(({ name, live, thinking }) => [name, live, thinking]), [["current", false, "xhigh"], ["retired", false, "xhigh"], ["healthy", teamIs === "running", "xhigh"]], "A refused resume must change nothing.");
+
+			await host.execute("team_resume", { team: "renamed", teammates: ["healthy", "retired"], startIdle: true, teammateUpdates: [{ teammate: "retired", extensionPaths: [newPath] }] });
+			assert.deepEqual(await savedExtensionPaths(host, "retired"), [newPath]);
+		});
+	}, (8 + 1) * fakePiLaunchBudgetMilliseconds);
+}
+
+test("a plain retry after a failed resume in a running team checks the path that resume brought, not the older stale one", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const host = new ExtensionHost(teamExtension, makeContext("main-renames", projectDirectory));
+		hosts.push(host);
+		await host.start();
+		const [oldPath, newPath] = ["old-name.ts", "new-name.ts"].map((name) => path.join(root, name));
+		fs.writeFileSync(oldPath, "export default function () {}\n");
+		const teammate = { systemPrompt: "Wait.", model: "fake/fake-model" };
+		await host.execute("team_spawn", { teamName: "renamed", startIdle: true, commonPrompt: "Wait.", teammates: [{ ...teammate, name: "healthy" }, { ...teammate, name: "resume-fails", extensionPaths: [oldPath] }] });
+		await host.execute("team_shutdown", { team: "renamed" });
+		await host.execute("team_resume", { team: "renamed", teammates: ["healthy"], startIdle: true });
+		fs.renameSync(oldPath, newPath);
+		const resume = (options: JsonRecord): Promise<ToolResult> => host.execute("team_resume", { team: "renamed", teammates: ["resume-fails"], startIdle: true, ...options });
+		await assert.rejects(resume({ teammateUpdates: [{ teammate: "resume-fails", extensionPaths: [newPath] }] }), /planned readiness failure/);
+		await assert.rejects(resume({}), /planned readiness failure/);
+	});
+}, (5 + 1) * fakePiLaunchBudgetMilliseconds);
+
+test("spawning or adding a teammate with a missing or relative extension path is refused before anything starts", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const host = new ExtensionHost(teamExtension, makeContext("main-paths", projectDirectory));
+		hosts.push(host);
+		await host.start();
+		const missing = path.join(root, "missing.ts");
+		const teammate = { systemPrompt: "Wait.", model: "fake/fake-model" };
+		const spawn = (teammates: JsonRecord[]): Promise<ToolResult> => host.execute("team_spawn", { teamName: "paths", startIdle: true, commonPrompt: "Wait.", teammates });
+		await assert.rejects(spawn([{ ...teammate, name: "healthy" }, { ...teammate, name: "broken", extensionPaths: [missing] }]), { message: missingExtension(missing) });
+		assert.deepEqual(readFakePiInvocations(root), []);
+		await spawn([{ ...teammate, name: "healthy" }]);
+		await assert.rejects(host.execute("team_add_teammates", { startIdle: true, teammates: [{ ...teammate, name: "broken", extensionPaths: ["relative.ts"] }] }), { message: missingExtension("relative.ts") });
+		assert.deepEqual(readFakePiInvocations(root).map(({ member }) => member), ["healthy"]);
+	});
+}, (1 + 1) * fakePiLaunchBudgetMilliseconds);
+
 test("resume keeps a teammate's saved thinking level when its session records another level", async () => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-resume-thinking-"));
 	const agentDirectory = path.join(root, "agent");
