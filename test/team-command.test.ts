@@ -792,7 +792,7 @@ describe("/team", () => {
 				assertLargeCenteredOverlay(settings);
 				const lines = component.render(90);
 				assert.equal(lines.length, 36, "Expected the component to fill 90% of a 40-row terminal.");
-				assert.match(lines.join("\n"), /No teams exist/);
+				assert.match(lines.join("\n"), /No teams running in this session\./);
 				assert.doesNotMatch(lines.join("\n"), /foreign-team-command-test/);
 				for (const line of component.render(2)) assert.ok(visibleWidth(line) <= 2);
 				close(component);
@@ -1251,11 +1251,11 @@ describe("/team", () => {
 		let snapshots: TeamSnapshot[] = [];
 		try {
 			await host.openSnapshots(() => snapshots, (component) => {
-				assert.match(component.render(90).join("\n"), /No teams exist/);
+				assert.match(component.render(90).join("\n"), /No teams running in this session\./);
 				snapshots = [liveSnapshot([])];
 				const text = component.render(90).join("\n");
 				assert.match(text, /Team: live-team-command-test/, "Expected the dashboard of the team that appeared after the empty state.");
-				assert.doesNotMatch(text, /No teams exist/);
+				assert.doesNotMatch(text, /No teams running in this session\./);
 				close(component);
 			});
 		} finally {
@@ -1268,7 +1268,7 @@ describe("/team", () => {
 		let snapshots: TeamSnapshot[] = [];
 		try {
 			await host.openSnapshots(() => snapshots, (component) => {
-				assert.match(component.render(90).join("\n"), /No teams exist/);
+				assert.match(component.render(90).join("\n"), /No teams running in this session\./);
 				snapshots = [
 					{ ...liveSnapshot([]), name: "first-appeared-team" },
 					{ ...liveSnapshot([]), name: "second-appeared-team" },
@@ -1292,7 +1292,7 @@ describe("/team", () => {
 				assert.match(component.render(90).join("\n"), /Team: live-team-command-test/);
 				snapshots = [];
 				const text = component.render(90).join("\n");
-				assert.match(text, /No teams exist/, "Expected the empty state after the viewed team vanished.");
+				assert.match(text, /No teams running in this session\./, "Expected the empty state after the viewed team vanished.");
 				close(component);
 			});
 		} finally {
@@ -1535,7 +1535,7 @@ describe("/team", () => {
 				assert.match(component.render(90).join("\n"), /Esc back/, "Expected Enter to zoom the focused widget.");
 
 				snapshots = [];
-				assert.match(component.render(90).join("\n"), /No teams exist/, "Expected the empty state after the zoomed team vanished.");
+				assert.match(component.render(90).join("\n"), /No teams running in this session\./, "Expected the empty state after the zoomed team vanished.");
 
 				snapshots = [liveSnapshot([])];
 				const text = component.render(90).join("\n");
@@ -1730,7 +1730,7 @@ describe("/team picker (issue 83)", () => {
 				const picker = component.render(90);
 				assertPadded(picker, ["Teams · 2", "↑↓ select", `${glyphs().codeBar} alpha`, "  beta"]);
 				teams = [];
-				assertPadded(component.render(90), ["Teams", "No teams exist.", "Esc close"]);
+				assertPadded(component.render(90), ["Teams", "No teams running in this session.", "Esc close"]);
 				close(component);
 			});
 		} finally {

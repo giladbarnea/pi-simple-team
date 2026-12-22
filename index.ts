@@ -290,6 +290,12 @@ function fullTeamListRow(manifest: TeamManifest): JsonRecord {
 	};
 }
 
+/** team_list's row for the renderer: the full record, and whether another Pi session runs the team, which `/team` here then does not show. */
+function teamListViewRow(manifest: TeamManifest, sessionId: string | undefined): JsonRecord {
+	const lease = readTeamLeaseState(manifest.id);
+	return { ...fullTeamListRow(manifest), otherSession: manifest.state === "active" && lease.state === "claimed" && lease.mainSessionId !== sessionId };
+}
+
 /** The short row team_list shows the model by default: the team, its state, and each teammate's identity, model and liveness, without prompts or settings. */
 function compactTeamListRow(manifest: TeamManifest): JsonRecord {
 	const full = fullTeamListRow(manifest);
@@ -2206,11 +2212,12 @@ export default function (pi: ExtensionAPI) {
 					(manifest) => !managerSessionId || manifest.originMainSessionId === managerSessionId,
 				);
 				const unreadable = listing.unreadable.length > 0 ? { unreadableManifests: listing.unreadable } : {};
+				const viewRow = (manifest: TeamManifest): JsonRecord => teamListViewRow(manifest, context.sessionManager?.getSessionId?.());
 				if (params.team) {
 					if (params.cursor) throw new Error("Pass either team or cursor to team_list, not both.");
 					const manifest = resolveTeamIdentifier(manifests, params.team);
 					if (!manifest) throw new Error(`Unknown team ${JSON.stringify(params.team)} in project ${JSON.stringify(projectDirectory)}. Call team_list with the same projectDirectory and includeDormantTeams: true to see every team in that project.`);
-					return toolResult({ ...unreadable, teams: [fullTeamListRow(manifest)] });
+					return toolResult({ ...unreadable, teams: [fullTeamListRow(manifest)] }, { teams: [viewRow(manifest)] });
 				}
 				const includeDormantTeams = Boolean(params.includeDormantTeams);
 				const after = params.cursor === undefined ? undefined : decodeTeamListCursor(params.cursor);
@@ -2228,7 +2235,7 @@ export default function (pi: ExtensionAPI) {
 					teams: page.map(compactTeamListRow),
 					...(listed.length > page.length && last ? { nextCursor: encodeTeamListCursor({ createdAt: last.createdAt, id: last.id, projectDirectory, includeDormantTeams }) } : {}),
 					...(hiddenDormantTeams > 0 ? { dormantTeamsHidden: hiddenDormantTeams, instruction: "Pass includeDormantTeams: true to list dormant teams too." } : {}),
-				}, { teams: page.map(fullTeamListRow) });
+				}, { teams: page.map(viewRow) });
 			},
 		}),
 	);

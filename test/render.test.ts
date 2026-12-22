@@ -577,6 +577,20 @@ describe("teamListLines", () => {
 		expect(draw(400, taggingTheme)[1]).toContain("«muted:gpt-6-luna»");
 	});
 
+	test("a team another session runs is marked at the row's end, and its model names give way before the mark (issue 102)", () => {
+		const updatedAt = new Date(Date.now() - 14 * 60_000).toISOString();
+		const member = (name: string) => ({ name, live: true, active: false, model: "openai-codex/gpt-6-luna", contextPercent: 23 });
+		const details = { teams: ["here", "there"].map((teamName) => ({ teamName, state: "active", updatedAt, teammates: [member("scout")], otherSession: teamName === "there" })) };
+		const draw = (width: number, expanded = false, theme = identityTheme): string[] => renderTeamToolResult("team_list", { details }, { expanded }, theme, { args: {} }).render(width);
+		const rows = (width: number, expanded = false): string[] => draw(width, expanded).map(stripAnsi);
+		expect(rows(80)[1]).toMatch(/scout gpt-6-luna ▂23% {2,}updated 14m ago$/);
+		expect(rows(80)[2]).toMatch(/scout gpt-6-luna ▂23% {2,}other session · 14m ago$/);
+		expect(rows(60)[1]).toMatch(/scout gpt-6-luna ▂23% {2,}updated 14m ago$/);
+		expect(rows(60)[2]).toMatch(/scout ▂23% {2,}other session · 14m ago$/);
+		expect(rows(80, true)[3]).toMatch(/there +active +other session · 14m ago$/);
+		expect(draw(80, false, taggingTheme)[2]).toEndWith("«muted:other session»«dim: · 14m ago»");
+	});
+
 	test("counts unreadable manifests in the header", () => {
 		expect(teamListLines(taggingTheme, [], [], false, 2).map(teamLineText)[0]).toContain("«warning:2 unreadable»");
 	});

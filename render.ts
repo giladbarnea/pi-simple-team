@@ -369,6 +369,8 @@ export interface TeamListTeamView {
 	name: string;
 	state: string;
 	leaseState: string;
+	/** Another Pi session runs this team. */
+	otherSession?: boolean;
 	members: TeamListMemberView[];
 	updatedAt: string;
 	expiresAt?: string;
@@ -380,9 +382,11 @@ function teamListMemberName(theme: ThemeLike, teamView: TeamListTeamView, member
 	return [name, withModel ? inlineFact(theme, "model", member, "short") : "", inlineFact(theme, "context", member), inlineFact(theme, "manager", member)].filter((part) => part.length > 0).join(" ");
 }
 
-function teamListTimestamp(teamView: TeamListTeamView): string {
-	if (teamView.state === "dormant" && teamView.expiresAt) return `expires ${futureTime(Date.parse(teamView.expiresAt), Date.now())}`;
-	return `updated ${relativeTime(Date.parse(teamView.updatedAt), Date.now())}`;
+/** The row's right end, which is never cut: when the team expires or last changed, and whether another session runs it. */
+function teamListEnd(theme: ThemeLike, teamView: TeamListTeamView): string {
+	if (teamView.state === "dormant" && teamView.expiresAt) return theme.fg("dim", `expires ${futureTime(Date.parse(teamView.expiresAt), Date.now())}`);
+	const updated = relativeTime(Date.parse(teamView.updatedAt), Date.now());
+	return teamView.otherSession ? `${theme.fg("muted", "other session")}${theme.fg("dim", `${glyphs().dot}${updated}`)}` : theme.fg("dim", `updated ${updated}`);
 }
 
 /** Collapsed, each team lists its teammates inline, with their models when that team's row has room for all of them. Expanded, each teammate gets its own fact row. */
@@ -403,7 +407,7 @@ export function teamListLines(theme: ThemeLike, teamViews: TeamListTeamView[], r
 			return `${treeConnector(theme, branch)}${theme.fg("accent", padVisible(teamView.name, nameWidth))}  ${theme.fg(statusWordToken(teamView.state), padVisible(teamView.state, stateWidth))}  ${rosterText}${staleLease}`;
 		};
 		const memberRows = expanded ? teammateTree(theme, teamView.members, roster, undefined, treeStem(theme, branch)) : [];
-		return [{ left: left(false), right: theme.fg("dim", teamListTimestamp(teamView)), ...(expanded ? {} : { roomyLeft: left(true) }) }, ...memberRows];
+		return [{ left: left(false), right: teamListEnd(theme, teamView), ...(expanded ? {} : { roomyLeft: left(true) }) }, ...memberRows];
 	});
 	return [header, ...rows];
 }
@@ -956,6 +960,7 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 			name: String(entry.teamName),
 			state: String(entry.state),
 			leaseState: String(entry.leaseState ?? ""),
+			otherSession: entry.otherSession === true,
 			members: (entry.teammates ?? []) as TeamListMemberView[],
 			updatedAt: String(entry.updatedAt),
 			expiresAt: entry.expiresAt as string | undefined,

@@ -246,7 +246,7 @@ class TeamOverviewOverlay implements Component {
 	private content(width: number, height: number, teams: readonly TeamSnapshot[]): string[] {
 		const title = (text: string): string => this.theme.fg("text", this.theme.bold(text));
 		const rows = teams.length === 0
-			? [title("Teams"), "", "No teams exist.", "", this.theme.fg("dim", "Esc close")]
+			? [title("Teams"), "", "No teams running in this session.", "", this.theme.fg("dim", "Esc close")]
 			: [
 				title(`Teams · ${teams.length}`),
 				"",
