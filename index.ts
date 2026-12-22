@@ -7,7 +7,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { EditorRows } from "./editor-rows.ts";
 import { useModelNames } from "./model-names.ts";
@@ -1981,6 +1981,14 @@ export default function (pi: ExtensionAPI) {
 		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, { deliverAs: "nextTurn" });
 	});
 
+	const spawnRenderers: ToolRenderers = {
+		renderShell: "self",
+		renderCall: (args, theme, context) => renderTeamToolCall("team_spawn", args, theme, context, sessionTeammateRoster),
+		renderResult: (result, options, theme, context) => renderTeamToolResult("team_spawn", result, options, theme, context, getMarkdownTheme(), sessionTeammateRoster),
+	};
+	// team_spawn's schema names the session's models, so it registers at session_start. On /reload, /resume and /fork, Pi redraws earlier rows before that, and each row keeps the renderers it was built with.
+	pi.registerToolRenderer((toolName, next) => next() ?? (toolName === "team_spawn" ? spawnRenderers : undefined));
+
 	pi.on("session_start", (_event, context) => {
 		useModelNames(context.modelRegistry);
 		const scopedModels = (context as typeof context & { scopedModels?: ReadonlyArray<{ model: ModelReference }> }).scopedModels ?? [];
@@ -1991,9 +1999,7 @@ export default function (pi: ExtensionAPI) {
 				name: "team_spawn",
 				label: "Team Spawn",
 				description: "Spawn a versatile team of agents. It can also be used as a regular background agent spawn in a one-person team. You are automatically part of the team as main. Do not include yourself in teammates. Use `team_resume` to continue an existing team, or `team_add_teammates` to grow one.",
-				renderShell: "self",
-				renderCall: (args, theme, context) => renderTeamToolCall("team_spawn", args, theme, context, sessionTeammateRoster),
-				renderResult: (result, options, theme, context) => renderTeamToolResult("team_spawn", result, options, theme, context, getMarkdownTheme(), sessionTeammateRoster),
+				...spawnRenderers,
 				parameters: Type.Object({
 					teamName: Type.String({ description: "Name for the new team" }),
 					commonPrompt: Type.String({ description: "Shared instructions for all teammates, delivered in the custom startup briefing" }),
