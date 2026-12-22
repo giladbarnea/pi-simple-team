@@ -9,9 +9,9 @@ import { commandExit, plural, renderPendingCall, textContent } from "./render-su
 import { piModelName } from "./model-names.ts";
 import { reminderDueLabels } from "@giladbarnea/pi-wake/presentation";
 import { futureTime, logRowTime, monthDay, relativeTime, timeOfDay, type TeamLogEntry } from "./teamlog.ts";
-import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, inlineFact, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
+import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, inlineFact, notRunning, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
 
-export { actorHueToken, statusWordToken, type TeammateView };
+export { actorHueToken, notRunning, statusWordToken, type TeammateView };
 
 export interface ThemeLike {
 	bold(text: string): string;
@@ -376,10 +376,9 @@ export interface TeamListTeamView {
 	expiresAt?: string;
 }
 
-function teamListMemberName(theme: ThemeLike, teamView: TeamListTeamView, member: TeamListMemberView, roster: string[], withModel: boolean): string {
+function teamListMemberName(theme: ThemeLike, member: TeamListMemberView, roster: string[], withModel: boolean): string {
 	const hued = theme.fg(actorHueToken(member.name, roster), member.name);
-	const name = teamView.state === "active" && !member.live ? `${DIM_SGR_OPEN}${hued}${DIM_SGR_CLOSE}` : hued;
-	return [name, withModel ? inlineFact(theme, "model", member, "short") : "", inlineFact(theme, "context", member), inlineFact(theme, "manager", member)].filter((part) => part.length > 0).join(" ");
+	return [member.live ? hued : notRunning(hued), withModel ? inlineFact(theme, "model", member, "short") : "", inlineFact(theme, "context", member), inlineFact(theme, "manager", member)].filter((part) => part.length > 0).join(" ");
 }
 
 /** The row's right end, which is never cut: when the team expires or last changed, and whether another session runs it. */
@@ -387,6 +386,11 @@ function teamListEnd(theme: ThemeLike, teamView: TeamListTeamView): string {
 	if (teamView.state === "dormant" && teamView.expiresAt) return theme.fg("dim", `expires ${futureTime(Date.parse(teamView.expiresAt), Date.now())}`);
 	const updated = relativeTime(Date.parse(teamView.updatedAt), Date.now());
 	return teamView.otherSession ? `${theme.fg("muted", "other session")}${theme.fg("dim", `${glyphs().dot}${updated}`)}` : theme.fg("dim", `updated ${updated}`);
+}
+
+function teamListName(theme: ThemeLike, teamView: TeamListTeamView, width: number): string {
+	const name = theme.fg("accent", padVisible(teamView.name, width));
+	return teamView.state === "active" ? name : notRunning(name);
 }
 
 /** Collapsed, each team lists its teammates inline, with their models when that team's row has room for all of them. Expanded, each teammate gets its own fact row. */
@@ -403,8 +407,8 @@ export function teamListLines(theme: ThemeLike, teamViews: TeamListTeamView[], r
 		const branch = index === teamViews.length - 1 ? "└" : "├";
 		const staleLease = teamView.leaseState === "stale" ? `${dimDot(theme)}${theme.fg("error", "stale lease")}` : "";
 		const left = (withModels: boolean): string => {
-			const rosterText = expanded ? "" : teamView.members.map((member) => teamListMemberName(theme, teamView, member, roster, withModels)).join(theme.fg("muted", glyphs().dot));
-			return `${treeConnector(theme, branch)}${theme.fg("accent", padVisible(teamView.name, nameWidth))}  ${theme.fg(statusWordToken(teamView.state), padVisible(teamView.state, stateWidth))}  ${rosterText}${staleLease}`;
+			const rosterText = expanded ? "" : teamView.members.map((member) => teamListMemberName(theme, member, roster, withModels)).join(theme.fg("muted", glyphs().dot));
+			return `${treeConnector(theme, branch)}${teamListName(theme, teamView, nameWidth)}  ${theme.fg(statusWordToken(teamView.state), padVisible(teamView.state, stateWidth))}  ${rosterText}${staleLease}`;
 		};
 		const memberRows = expanded ? teammateTree(theme, teamView.members, roster, undefined, treeStem(theme, branch)) : [];
 		return [{ left: left(false), right: teamListEnd(theme, teamView), ...(expanded ? {} : { roomyLeft: left(true) }) }, ...memberRows];

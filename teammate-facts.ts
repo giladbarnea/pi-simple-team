@@ -84,6 +84,14 @@ export function statusWordToken(word: string): string {
 export const DIM_SGR_OPEN = "\x1b[2m";
 export const DIM_SGR_CLOSE = "\x1b[22m";
 
+/**
+ * The name of a team or teammate that does not run, dimmed the same in every view.
+ * @example notRunning("docs") // "\x1b[2mdocs\x1b[22m"
+ */
+export function notRunning(name: string): string {
+	return `${DIM_SGR_OPEN}${name}${DIM_SGR_CLOSE}`;
+}
+
 /** @example modelTail("openai-codex/gpt-6-astra") // "gpt-6-astra" */
 function modelTail(model: string): string {
 	return model.slice(model.lastIndexOf("/") + 1);
@@ -108,7 +116,7 @@ const LADDERS: Record<FactKey, Ladder> = {
 	name: {
 		full: (row, paint) => {
 			const name = paint.theme.fg(actorHueToken(row.name, paint.roster), padVisible(row.name, paint.nameWidth));
-			return row.live === false ? `${DIM_SGR_OPEN}${name}${DIM_SGR_CLOSE}` : name;
+			return row.live === false ? notRunning(name) : name;
 		},
 	},
 	status: { full: (row, paint) => (row.status ? paint.theme.fg(statusWordToken(row.status), row.status) : "") },

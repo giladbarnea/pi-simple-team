@@ -4,6 +4,7 @@ import { getKeybindings, sliceByColumn, truncateToWidth, visibleWidth, type Comp
 import {
 	actorHueToken,
 	memberRows,
+	notRunning,
 	relativeTimeText,
 	statusWordToken,
 	clipTeamLines,
@@ -305,11 +306,12 @@ class TeamOverviewOverlay implements Component {
 		return truncateToWidth(`${this.pickerBar(selected)}${name}${gap}${this.theme.fg("muted", `Created ${relativeTimeText(team.created)}`)}`, width, "…");
 	}
 
-	/** Pulse column, name in its roster hue, then the phrase two cells after the name and its time, which stays visible while it fits. An errored status's phrase takes the `error` token its word takes in the Status panel. */
+	/** Pulse column, name in its roster hue, dim when the teammate is stopped, then the phrase two cells after the name and its time, which stays visible while it fits. An errored status's phrase takes the `error` token its word takes in the Status panel. */
 	private pickerTeammateRow(team: TeamSnapshot, name: string, selected: boolean, width: number): string {
 		const pulse = team.working?.names.includes(name) ? team.working.pulse : "";
 		const pulseCell = `${pulse && this.theme.fg("accent", pulse)}${" ".repeat(PULSE_COLUMN_WIDTH - visibleWidth(pulse))}`;
-		const lead = `${" ".repeat(TEAMMATE_INDENT)}${pulseCell}${this.theme.fg(actorHueToken(name, team.roster), name)}`;
+		const hued = this.theme.fg(actorHueToken(name, team.roster), name);
+		const lead = `${" ".repeat(TEAMMATE_INDENT)}${pulseCell}${team.teammates[name]!.live === false ? notRunning(hued) : hued}`;
 		const status = team.statuses[name]!;
 		const time = ` · ${relativeTimeText(status.updated)}`;
 		const phraseRoom = width - PICKER_BAR_WIDTH - TEAMMATE_INDENT - PULSE_COLUMN_WIDTH - visibleWidth(name) - NAME_PHRASE_GAP - visibleWidth(time);

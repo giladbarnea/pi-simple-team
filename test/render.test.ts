@@ -541,10 +541,11 @@ describe("teamListLines", () => {
 		expect(lines[2]).toContain("«error:stale lease»");
 	});
 
-	test("dims stopped members only in active teams", () => {
-		const lines = teamListLines(identityTheme, teams).map(teamLineText);
-		expect(lines[1]).toContain("\u001b[2mreviewer\u001b[22m");
-		expect(lines[2]).not.toContain("\u001b[2m");
+	test.each([false, true])("dims exactly the names of teams and teammates that do not run (issue 101), expanded: %s", (expanded) => {
+		const crashedMain = { ...teams[0]!, name: "crashed-main", leaseState: "stale", members: [{ name: "orphan", live: false }] };
+		const text = teamListLines(identityTheme, [...teams, crashedMain], [], expanded).map(teamLineText).join("\n");
+		const dimmed = [...text.matchAll(/\u001b\[2m(.*?)\u001b\[22m/g)].map((match) => match[1]!.trim());
+		expect(dimmed).toEqual(["reviewer", "install-guide-review", "writer-a", "orphan"]);
 	});
 
 	test("expanded gives each teammate its own fact row under its team", () => {

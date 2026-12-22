@@ -1607,7 +1607,7 @@ describe("/team picker (issue 83)", () => {
 				main: { word: "available", phrase: "Main agent", updated: minutesAgo(90) },
 				...Object.fromEntries(Object.entries(phrases).map(([teammate, phrase]) => [teammate, { word: "idle", phrase, updated: minutesAgo(1) }])),
 			},
-			teammates: {},
+			teammates: Object.fromEntries(Object.keys(phrases).map((teammate) => [teammate, { name: teammate, live: true }])),
 			log: [],
 			...(working ? { working: { names: working, pulse: "●••" } } : {}),
 		};
@@ -1682,18 +1682,19 @@ describe("/team picker (issue 83)", () => {
 		}
 	});
 
-	test("draws an errored teammate's phrase in the error token, as the Status panel colors its word; idle, working and stopped stay muted", async () => {
+	test("draws an errored teammate's phrase in the error token, as the Status panel colors its word; idle, working and stopped stay muted, and only the stopped one's name is dim", async () => {
 		const host = new TeamCommandHost(40, undefined, tagTheme);
 		const team = pickerTeam("alpha", { builder: "phrase-working", curator: "phrase-idle", stopper: "phrase-stopped", errorer: "phrase-error", failer: "phrase-failed" }, ["builder"]);
 		team.statuses.stopper = { ...team.statuses.stopper!, word: "stopped" };
 		team.statuses.errorer = { ...team.statuses.errorer!, word: "error" };
 		team.statuses.failer = { ...team.statuses.failer!, word: "failed" };
-		team.teammates = { stopper: { name: "stopper", live: false } };
+		team.teammates.stopper = { name: "stopper", live: false };
 		try {
 			await host.openSnapshots(() => [team, pickerTeam("beta", { solo: "phrase-solo" })], (component) => {
 				const lines = component.render(120);
 				for (const phrase of ["phrase-error", "phrase-failed"]) assert.match(rowWith(lines, phrase), new RegExp(`«error:${phrase}»`), `Expected ${phrase} in the error token.`);
 				for (const phrase of ["phrase-working", "phrase-idle", "phrase-stopped", "phrase-solo"]) assert.match(rowWith(lines, phrase), new RegExp(`«muted:${phrase}»`), `Expected ${phrase} unchanged, in muted.`);
+				assert.deepEqual([...lines.join("\n").matchAll(/\x1b\[2m«\w+:(.*?)»\x1b\[22m/g)].map((match) => match[1]), ["stopper"], "Dim means that a teammate does not run; one whose last run failed still does.");
 				close(component);
 			});
 		} finally {
