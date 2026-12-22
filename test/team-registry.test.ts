@@ -330,9 +330,8 @@ function readFakePiInvocations(root: string): FakePiInvocation[] {
 	if (!fs.existsSync(invocationPath)) return [];
 	return fs
 		.readFileSync(invocationPath, "utf8")
-		.trim()
 		.split("\n")
-		.filter(Boolean)
+		.slice(0, -1) // A last line without its newline is an append still being written, not a record yet.
 		.map((line) => JSON.parse(line) as FakePiInvocation);
 }
 
@@ -341,9 +340,8 @@ function readFakePiTurns(root: string): FakePiTurn[] {
 	if (!fs.existsSync(turnsPath)) return [];
 	return fs
 		.readFileSync(turnsPath, "utf8")
-		.trim()
 		.split("\n")
-		.filter(Boolean)
+		.slice(0, -1) // A last line without its newline is an append still being written, not a record yet.
 		.map((line) => JSON.parse(line) as FakePiTurn);
 }
 
