@@ -5,6 +5,7 @@
 ## Unreleased
 
 - Fixed: when main restarts, a teammate that manages teams of its own now gets those teams back too, and is told which teammates were working.
+- Fixed: Team List no longer calls teammates live after the Pi that ran their team has ended.
 
 ## 2.0.61
 

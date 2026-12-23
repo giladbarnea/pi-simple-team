@@ -252,16 +252,18 @@ function lifecycleInstruction(startIdle: boolean): string {
 	return nextAction;
 }
 
-/** A listed team's full records: the saved definitions, with live runtime values for a team this process runs. */
+/** A listed team's full records: the saved definitions, with live runtime values for a team this process runs. Nobody is live in a team whose lease no living process holds, whatever its last process saved. */
 function fullTeamListRow(manifest: TeamManifest): JsonRecord {
 	const liveTeam = teams.get(manifest.id);
+	const leaseState = readTeamLeaseState(manifest.id).state;
 	return {
 		...teamIdentity(manifest),
 		state: manifest.state,
-		leaseState: readTeamLeaseState(manifest.id).state,
+		leaseState,
 		teammates: manifest.members.map(({ sessionMaterialized, ...member }) => {
 			const runtime = liveTeam?.members.get(member.name);
-			return runtime ? teammateRecord(runtime) : member;
+			if (runtime) return teammateRecord(runtime);
+			return leaseState === "claimed" ? member : { ...member, live: false, active: false };
 		}),
 		createdAt: manifest.createdAt,
 		updatedAt: manifest.updatedAt,

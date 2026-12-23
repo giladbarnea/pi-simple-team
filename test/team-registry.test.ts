@@ -1738,6 +1738,30 @@ test("after main's process dies without shutting down, its next start reattaches
 	});
 }, (4 + 1) * fakePiLaunchBudgetMilliseconds);
 
+test("team_list calls no teammate live once the process that ran its team is gone", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const owner = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		hosts.push(owner);
+		await owner.start();
+		await startDurableTeams(owner, root);
+		const observer = new ExtensionHost(teamExtension, makeContext("main-observer", projectDirectory));
+		hosts.push(observer);
+		await observer.start();
+		const registryPrefix = path.join(root, "agent", "pi-simple-team", "teams-v2", encodeURIComponent("main-restart-durable"));
+		const liveManifest = fs.readFileSync(`${registryPrefix}.json`, "utf8");
+		const liveLease = JSON.parse(fs.readFileSync(`${registryPrefix}.lease`, "utf8")) as JsonRecord;
+		assert.ok((JSON.parse(liveManifest) as { members: JsonRecord[] }).members.every((member) => member.live), "The saved file must call both teammates live.");
+		await owner.execute("team_shutdown", { team: "durable" });
+		fs.writeFileSync(`${registryPrefix}.json`, liveManifest);
+		fs.writeFileSync(`${registryPrefix}.lease`, JSON.stringify({ ...liveLease, processId: 2_147_483_647 }));
+		const listed = await observer.execute("team_list", {});
+		assert.deepEqual((listedTeam(listed, "main-restart-durable")?.teammates as JsonRecord[]).map(({ name, live, active }) => ({ name, live, active })), [
+			{ name: "idler", live: false, active: false },
+			{ name: "worker", live: false, active: false },
+		]);
+	});
+}, (3 + 1) * fakePiLaunchBudgetMilliseconds);
+
 for (const ending of ["quit", "crash"] as const) {
 	test(`after a ${ending}, the main that was running a team reattaches it, not the main that created it and stopped it`, async () => {
 		await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
