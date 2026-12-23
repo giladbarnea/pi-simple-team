@@ -99,7 +99,7 @@ export class TeamZoom {
 		const position = this.viewport.atBottom ? "latest" : "older";
 		const title = messages ? `Messages · ${count}` : `Log · ${position} ${Math.max(1, lines.length)} rows · ${count} events`;
 		if (!count) lines.push(this.theme.fg("muted", messages ? "No recent messages." : "no matching events"));
-		const hint = count ? "↑↓ select · Enter toggle · PgUp/PgDn · Esc back" : "Enter/Esc back to team view";
+		const hint = count ? "↑↓ select · Enter toggle · Esc back" : "Enter/Esc back to team view";
 		return { label, title, lines, hint };
 	}
 

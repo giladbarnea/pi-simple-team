@@ -1280,6 +1280,22 @@ describe("/team", () => {
 		}
 	});
 
+	test("a 103-column terminal shows the zoomed Log's whole header while someone works", async () => {
+		const host = new TeamCommandHost();
+		const snapshot = { ...liveSnapshot([logEntry({ sequence: 1, kind: "status" })]), created: new Date(Date.now() - 45 * 60_000).toISOString(), working: { names: ["reviewer"], pulse: "●••" } };
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				openZoomedLog(component);
+				const header = stripVTControlCharacters(component.render(Math.floor(103 * 0.9))[2]!);
+				assert.match(header, /Created 45m ago · 1 teammate · ●•• 1 working · ↑↓ select · Enter toggle · Esc back/);
+				component.handleInput?.("\u001b");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
 	test("drops the zoomed view when the viewed team vanishes", async () => {
 		const host = new TeamCommandHost();
 		let snapshots: TeamSnapshot[] = [liveSnapshot([])];
