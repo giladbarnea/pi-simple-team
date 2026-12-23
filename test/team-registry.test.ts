@@ -1715,7 +1715,7 @@ for (const [shutdownReason, startReason] of [["quit", "startup"], ["reload", "re
 	}, (5 + 1) * fakePiLaunchBudgetMilliseconds);
 }
 
-test("main resumes a team of another project, which runs there and comes back when main restarts", async () => {
+test("main resumes a team of another project, which runs there and comes back when main restarts, unless main stopped it on purpose", async () => {
 	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
 		const origin = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
 		await origin.start();
@@ -1735,6 +1735,14 @@ test("main resumes a team of another project, which runs there and comes back wh
 		await restarted.start();
 		assert.deepEqual(restarted.mainMessages, [`${reattachedIntroduction}\nTeam "durable" (team ID: main-restart-durable): idler, worker.`]);
 		assert.deepEqual(readFakePiInvocations(root).slice(-4).map(({ cwd }) => cwd), Array(4).fill(fs.realpathSync(projectDirectory)), "Its teammates keep working in their own project.");
+		await restarted.execute("team_shutdown", { team: "durable" });
+		await restarted.shutdown("quit");
+		const invocationsBefore = readFakePiInvocations(root).length;
+
+		const last = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		hosts.push(last);
+		await last.start();
+		assert.deepEqual([readFakePiInvocations(root).length, last.mainMessages], [invocationsBefore, []]);
 	});
 }, (7 + 1) * fakePiLaunchBudgetMilliseconds);
 

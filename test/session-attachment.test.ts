@@ -362,6 +362,18 @@ for (const operation of ["spawn", "add"] as const) attachmentTest(`${operation} 
 	});
 }, 20000);
 
+attachmentTest("a move takes the teammate off the list that main's restart brings back, and keeps the rest of that list", async () => {
+	await withMain(async (main) => {
+		const [mover] = await stoppedTeam(main, "original", ["mover", "stayer"]);
+		const file = path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json");
+		const saved = () => JSON.parse(fs.readFileSync(file, "utf8")) as JsonRecord;
+		// As a managing teammate's Pi leaves its team when main quits.
+		fs.writeFileSync(file, JSON.stringify({ ...saved(), interrupted: { byTeammate: true, mainSessionId: "manager", teammates: ["mover", "stayer"], working: ["mover", "stayer"] } }));
+		await main.spawn([{ name: "moved", systemPrompt: "Wait.", session: mover.teammateId }], "destination");
+		assert.deepEqual(saved().interrupted, { byTeammate: true, mainSessionId: "manager", teammates: ["stayer"], working: ["stayer"] });
+	});
+}, 20000);
+
 for (const left of ["was removed from its team", "outlived its expired team"] as const) attachmentTest(`a teammate that ${left} joins another team`, async () => {
 	await withMain(async (main) => {
 		const [member] = await stoppedTeam(main, "original", ["mover"]);
