@@ -45,7 +45,7 @@ function startMain() {
 		};
 		writeTeamManifest(manifest);
 	};
-	return { list, store, close: () => fs.rmSync(projectDirectory, { recursive: true, force: true }) };
+	return { projectDirectory, list, store, close: () => fs.rmSync(projectDirectory, { recursive: true, force: true }) };
 }
 
 const names = (teams: ListedTeam[]): string[] => teams.map((team) => team.teamName);
@@ -81,7 +81,7 @@ describe("team_list shows short rows of active teams by default", () => {
 			const detail = (await main.list({ team: "team-2" })).payload.teams[0]!;
 			assert.equal(detail.state, "dormant");
 			assert.equal((detail.teammates[0] as JsonRecord).systemPrompt, longPrompt, "team returns the full saved definition.");
-			await assert.rejects(main.list({ team: "team-9" }), /Unknown current-project team: "team-9"\. Call team_list with includeDormantTeams: true/);
+			await assert.rejects(main.list({ team: "team-9" }), /Unknown team "team-9" in project ".*"\. Call team_list with the same projectDirectory and includeDormantTeams: true/);
 		} finally {
 			main.close();
 		}
@@ -112,6 +112,27 @@ describe("team_list shows short rows of active teams by default", () => {
 			assert.equal(second.payload.nextCursor, undefined);
 		} finally {
 			main.close();
+		}
+	});
+});
+
+describe("team_list reads the project that projectDirectory names", () => {
+	test("lists another project's teams, refuses its cursor elsewhere, and rejects a directory that does not exist", async () => {
+		const here = startMain();
+		const there = startMain();
+		try {
+			here.store(1, "active");
+			for (const index of [2, 3]) there.store(index, "active");
+			const { projectDirectory } = there;
+			assert.deepEqual(names((await here.list()).payload.teams), ["team-1"]);
+			const first = await here.list({ projectDirectory, limit: 1 });
+			assert.deepEqual(names(first.payload.teams), ["team-3"]);
+			assert.deepEqual(names((await here.list({ projectDirectory, limit: 1, cursor: first.payload.nextCursor })).payload.teams), ["team-2"]);
+			await assert.rejects(here.list({ cursor: first.payload.nextCursor }), /^Error: Keep the same projectDirectory when paging team_list with cursor\.$/);
+			for (const invalid of ["relative", path.join(projectDirectory, "missing")]) await assert.rejects(here.list({ projectDirectory: invalid }), { message: `projectDirectory must name an existing absolute directory: ${JSON.stringify(invalid)}.` });
+		} finally {
+			here.close();
+			there.close();
 		}
 	});
 });

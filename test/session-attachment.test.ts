@@ -218,12 +218,13 @@ for (const operation of ["spawn", "add"] as const) attachmentTest(`a registered 
 	});
 }, 20000);
 
-attachmentTest("self, fork conflicts, foreign projects and invalid files refuse with their current place before startup", async () => {
+attachmentTest("self, fork conflicts, unavailable projects and invalid files refuse with their current place before startup", async () => {
 	await withMain(async (main, directory) => {
 		const ordinary = ordinarySession(main.projectDirectory, "ordinary-conflict");
 		const foreignProject = path.join(directory, "foreign");
 		fs.mkdirSync(foreignProject);
 		const foreign = ordinarySession(foreignProject, "foreign-session");
+		fs.rmdirSync(foreignProject);
 		const empty = path.join(directory, "empty.jsonl");
 		const invalid = path.join(directory, "invalid.jsonl");
 		fs.writeFileSync(empty, "");
@@ -231,7 +232,7 @@ attachmentTest("self, fork conflicts, foreign projects and invalid files refuse 
 		for (const [session, extra, expected] of [
 			["attachment-main", {}, /attachment-main.*(current|main|own)/i],
 			[ordinary.getSessionId(), { forkContext: true }, /session.*forkContext/],
-			[foreign.getSessionFile(), {}, /foreign-session.*belongs to project.*foreign/],
+			[foreign.getSessionFile(), {}, /foreign-session.*cannot run in its saved project .*foreign: the directory is unavailable\./],
 			[empty, {}, /empty.jsonl.*(header|empty|valid)/],
 			[invalid, {}, /invalid.jsonl.*(JSON|valid)/],
 			[path.join(directory, "missing.jsonl"), {}, /missing.jsonl/],
@@ -285,7 +286,7 @@ for (const operation of ["spawn", "add"] as const) for (const source of ["saved 
 			{ name: "sibling", systemPrompt: "Wait.", session: "unused-sibling" },
 			{ name: "historian", systemPrompt: "Continue the saved conversation.", session: foreign.getSessionId() },
 		];
-		const reason = source === "unreadable candidate" || source === "invalid cwd in renamed file" ? "could not check whether that exact ID already exists. No new session was created." : "that exact ID exists in another project. No new session was created. Cross-project attachment is not supported yet.";
+		const reason = source === "unreadable candidate" || source === "invalid cwd in renamed file" ? "could not check whether that exact ID already exists. No new session was created." : "that exact ID exists in another project. No new session was created. Pass the absolute JSONL path of the stopped session to attach it.";
 		for (const startIdle of [true, false]) {
 			const attempt = operation === "spawn" ? main.spawn(teammates, "imported", startIdle) : main.execute("team_add_teammates", { team: "imported", startIdle, teammates });
 			await assert.rejects(attempt, { message: `Cannot attach session foreign-only in project ${main.projectDirectory}: ${reason}` });
@@ -324,20 +325,86 @@ attachmentTest("an uncertain pending import survives expiry and refuses explicit
 	});
 }, 20000);
 
-attachmentTest("retained and former team ownership refusals name the session, team and main", async () => {
+/** Runs a team until each teammate has a saved conversation, then stops it. */
+async function stoppedTeam(main: Awaited<ReturnType<typeof startMain>>, teamName: string, names: string[]): Promise<Member[]> {
+	const before = main.requests.length;
+	const { details } = await main.spawn(names.map((name) => ({ name, systemPrompt: `Remember that ${name}'s secret is violet-${name}.`, model: "local/a" })), teamName, false);
+	const members = details.teammates as Member[];
+	await main.waitFor(() => main.requests.length === before + names.length && members.every(({ sessionFile }) => fs.existsSync(sessionFile)));
+	await main.waitFor(async () => (await listedMembers(main, teamName)).every(({ active }) => !active));
+	await main.execute("team_shutdown", { team: teamName });
+	return members;
+}
+
+const listedMembers = async (main: Awaited<ReturnType<typeof startMain>>, team: string): Promise<Member[]> =>
+	((await main.execute("team_list", { team })).details.teams as Array<{ teammates: Member[] }>)[0].teammates;
+
+for (const operation of ["spawn", "add"] as const) attachmentTest(`${operation} moves a stopped team's teammate with its conversation itself, and the old team works on without it`, async () => {
 	await withMain(async (main) => {
-		const session = ordinarySession(main.projectDirectory, "ordinary-owned");
-		await main.spawn([{ name: "historian", systemPrompt: "Wait.", session: session.getSessionId() }], "original");
-		await main.execute("team_shutdown", { team: "original" });
-		const bytes = fs.readFileSync(session.getSessionFile()!);
-		const refused = async (): Promise<void> => assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: session.getSessionId() }], "destination"), (error: Error) => {
-			for (const fact of ["ordinary-owned", "attachment-main-original", "attachment-main"]) assert.ok(error.message.includes(fact), error.message);
-			return true;
-		});
-		await refused();
-		fs.rmSync(path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json"));
-		await refused();
-		assert.deepEqual(fs.readFileSync(session.getSessionFile()!), bytes);
+		const [mover, stayer] = await stoppedTeam(main, "original", ["mover", "stayer"]);
+		const conversation = fs.readFileSync(mover.sessionFile);
+		if (operation === "add") await main.spawn([], "destination");
+		const teammates = [{ name: "moved", systemPrompt: "Use what you know.", session: mover.teammateId }];
+		const { details } = operation === "spawn" ? await main.spawn(teammates, "destination") : await main.execute("team_add_teammates", { team: "destination", startIdle: true, teammates });
+		assert.equal(details.teamId, "attachment-main-destination", "The result names the teammate's new team.");
+		assert.deepEqual((details.teammates as Member[]).map(({ name, teammateId, sessionFile, contextRestored }) => ({ name, teammateId, sessionFile, contextRestored })), [{ name: "moved", teammateId: mover.teammateId, sessionFile: fs.realpathSync(mover.sessionFile), contextRestored: true }]);
+		assert.deepEqual(fs.readFileSync(mover.sessionFile).subarray(0, conversation.length), conversation, "The move continues the same file.");
+
+		const before = main.requests.length;
+		await main.execute("team_send_message", { targets: ["moved"], message: "What is your secret?" });
+		await main.waitFor(() => main.requests.length === before + 1);
+		assert.match(JSON.stringify(main.requests.at(-1)!.messages), /violet-mover[\s\S]*Use what you know\.[\s\S]*What is your secret/);
+
+		assert.deepEqual((await listedMembers(main, "original")).map(({ name }) => name), ["stayer"]);
+		const resumed = await main.execute("team_resume", { team: "original", startIdle: true });
+		assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, live }) => ({ name, teammateId, live })), [{ name: "stayer", teammateId: stayer.teammateId, live: true }]);
+		await assert.rejects(main.execute("team_resume", { team: "original", teammates: ["mover"] }), /Unknown target "mover"/);
+	});
+}, 20000);
+
+for (const left of ["was removed from its team", "outlived its expired team"] as const) attachmentTest(`a teammate that ${left} joins another team`, async () => {
+	await withMain(async (main) => {
+		const [member] = await stoppedTeam(main, "original", ["mover"]);
+		if (left === "was removed from its team") await main.execute("team_remove_teammates", { team: "original", teammates: ["mover"] });
+		else fs.rmSync(path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json"));
+		const { details } = await main.spawn([{ name: "moved", systemPrompt: "Use what you know.", session: member.teammateId }], "destination");
+		assert.deepEqual((details.teammates as Member[]).map(({ teammateId, contextRestored }) => ({ teammateId, contextRestored })), [{ teammateId: member.teammateId, contextRestored: true }]);
+	});
+}, 20000);
+
+attachmentTest("a running team keeps its teammate", async () => {
+	await withMain(async (main) => {
+		const { details } = await main.spawn([{ name: "mover", systemPrompt: "Wait.", model: "local/a", session: ordinarySession(main.projectDirectory, "ordinary-running").getSessionId() }], "original");
+		await assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: "ordinary-running" }], "destination"), /^Error: Team attachment-main-original is already owned by main session attachment-main$/);
+		assert.deepEqual((await listedMembers(main, "original")).map(({ name, live }) => ({ name, live })), [{ name: "mover", live: true }]);
+		assert.equal(details.teamId, "attachment-main-original");
+	});
+}, 20000);
+
+attachmentTest("a teammate that cannot start in its new team stays in the old one", async () => {
+	await withMain(async (main, directory) => {
+		const [member] = await stoppedTeam(main, "original", ["mover"]);
+		const extension = path.join(directory, "fail.ts");
+		fs.writeFileSync(extension, "export default function () { process.exit(1); }");
+		await assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: member.teammateId, extensionPaths: [extension] }], "destination"), /moved exited/);
+		const resumed = await main.execute("team_resume", { team: "original", startIdle: true });
+		assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, live }) => ({ name, teammateId, live })), [{ name: "mover", teammateId: member.teammateId, live: true }]);
+	});
+}, 20000);
+
+attachmentTest("a conversation of another project joins by its path and keeps running in that project", async () => {
+	await withMain(async (main, directory) => {
+		const foreignProject = path.join(directory, "foreign");
+		fs.mkdirSync(foreignProject);
+		const foreign = ordinarySession(foreignProject, "foreign-session");
+		const workplace = path.join(directory, "workplace");
+		const extension = path.join(directory, "workplace.ts");
+		fs.writeFileSync(extension, `import fs from 'node:fs'; export default function (pi) { pi.on("session_start", (_event, context) => fs.writeFileSync(${JSON.stringify(workplace)}, context.cwd)); }`);
+		const { details } = await main.spawn([{ name: "visitor", systemPrompt: "Use what you know.", session: foreign.getSessionFile(), extensionPaths: [extension] }], "destination", false);
+		assert.deepEqual((details.teammates as Member[]).map(({ teammateId, sessionFile }) => ({ teammateId, sessionFile })), [{ teammateId: "foreign-session", sessionFile: fs.realpathSync(foreign.getSessionFile()!) }]);
+		await main.waitFor(() => main.requests.length === 1);
+		assert.match(JSON.stringify(main.requests[0].messages), /violet telescope/);
+		assert.equal(fs.readFileSync(workplace, "utf8"), foreignProject);
 	});
 }, 20000);
 

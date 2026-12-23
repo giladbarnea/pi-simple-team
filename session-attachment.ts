@@ -8,7 +8,8 @@ import { canonicalProjectDirectory, foreignSessionIdRefusal, registeredSessionLo
 export interface SessionAttachment {
 	id: string;
 	file?: string;
-	previousTeam?: string;
+	/** The main session that started it, when it was a teammate before. */
+	startedBy?: string;
 }
 
 const standardSessionFilename = /^(?:\d{4}|[+-]\d{6})-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_(.+)\.jsonl$/;
@@ -107,13 +108,12 @@ export function resolveSessionAttachment(selector: string, projectDirectory: str
 		const entries = fs.readFileSync(file, "utf8").split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as FileEntry);
 		const header = entries[0];
 		if (header?.type !== "session" || typeof header.id !== "string" || typeof header.cwd !== "string") throw new Error(`Session at ${file} has no valid Pi session header.`);
-		if (canonicalProjectDirectory(header.cwd) !== projectDirectory) throw new Error(`Session ${header.id} at ${file} belongs to project ${header.cwd}, not ${projectDirectory}. Cross-project attachment is not supported (#39).`);
+		if (!fs.existsSync(header.cwd)) throw new Error(`Session ${header.id} at ${file} cannot run in its saved project ${header.cwd}: the directory is unavailable.`);
 		const session = SessionManager.inMemory(projectDirectory, undefined, entries);
 		const pending = [...latestReminderRecords(session.getEntries(), header.id).values()].filter((record) => record.state === "pending");
 		if (pending.length > 0) throw new Error(`Session ${header.id} at ${file} has ${pending.length} pending reminder(s): ${pending.map((record) => `${record.id} (${record.slug})`).join(", ")}. Resolve them in the original session before attaching.`);
 		const breadcrumb = session.getEntries().find((entry) => entry.type === "custom" && entry.customType === "pi-simple-team-teammate" && (entry.data as { sessionId?: string })?.sessionId === header.id);
-		const provenance = breadcrumb?.type === "custom" ? breadcrumb.data as { teamId: string; parentSessionId: string } : undefined;
-		return { id: header.id, file: fs.realpathSync(file), ...(provenance ? { previousTeam: `team ${provenance.teamId}, main ${provenance.parentSessionId}` } : {}) };
+		return { id: header.id, file: fs.realpathSync(file), startedBy: breadcrumb?.type === "custom" ? (breadcrumb.data as { parentSessionId: string }).parentSessionId : undefined };
 	} catch (error) {
 		throw new Error(`Cannot attach session ${selector} in project ${projectDirectory}: ${error instanceof Error ? error.message : String(error)}`);
 	}

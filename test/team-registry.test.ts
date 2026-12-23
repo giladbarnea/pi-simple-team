@@ -113,6 +113,7 @@ type FakePiInvocation = {
 	args: string[];
 	sessionId: string;
 	sessionFile: string;
+	cwd: string;
 	canManageOwnTeams: boolean;
 	parentSession: [string | undefined, string | undefined];
 };
@@ -151,6 +152,7 @@ fs.appendFileSync(
 		args: process.argv.slice(2),
 		sessionId,
 		sessionFile,
+		cwd: process.cwd(),
 		canManageOwnTeams: process.env.PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS === "1",
 		parentSession: [process.env.PI_SIMPLE_TEAM_PARENT_SESSION_ID, process.env.PI_SIMPLE_TEAM_PARENT_SESSION_FILE],
 	}) + "\n",
@@ -847,6 +849,10 @@ test("an overseeing teammate can discover and resume only teams it created", asy
 			assert.doesNotMatch(error.message, /top-main-session|parent-team/, "A managing teammate must not discover another main's registry through import errors.");
 			return true;
 		});
+		const formerTeammate = SessionManager.create(projectDirectory, undefined, { id: "former-source" });
+		formerTeammate.appendCustomEntry("pi-simple-team-teammate", { sessionId: "former-source", parentSessionId: "top-main-session", teamId: "top-main-session-parent-team" });
+		formerTeammate.appendMessage({ role: "user", content: "Removed from another main's team.", timestamp: Date.now() });
+		await assert.rejects(overseer.execute("team_spawn", { teamName: "forbidden-import", startIdle: true, commonPrompt: "Wait.", teammates: [{ name: "imported", systemPrompt: "Wait.", session: "former-source" }] }), /former-source.*outside your management scope\. Ask main to handle this session\.$/);
 		await overseer.execute("team_spawn", { teamName: "owned-team", startIdle: true, commonPrompt: "Owned scope.", teammates: [] });
 		const listed = await overseer.execute("team_list", { includeDormantTeams: true });
 		assert.deepEqual(
@@ -856,7 +862,7 @@ test("an overseeing teammate can discover and resume only teams it created", asy
 		);
 		await assert.rejects(
 			() => overseer.execute("team_resume", { startIdle: true, team: "top-main-session-parent-team" }),
-			/Unknown current-project team/,
+			/Unknown team "top-main-session-parent-team" in project/,
 			"Expected the overseeing teammate to reject its dormant parent team as outside its management scope.",
 		);
 		await assert.rejects(
@@ -1708,6 +1714,29 @@ for (const [shutdownReason, startReason] of [["quit", "startup"], ["reload", "re
 		});
 	}, (5 + 1) * fakePiLaunchBudgetMilliseconds);
 }
+
+test("main resumes a team of another project, which runs there and comes back when main restarts", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const origin = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		await origin.start();
+		await startDurableTeams(origin, root);
+		await origin.shutdown("new");
+		const elsewhere = path.join(root, "elsewhere");
+		fs.mkdirSync(elsewhere);
+		const successor = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		await successor.start();
+		await assert.rejects(successor.execute("team_resume", { team: "durable", startIdle: true }), { message: `Unknown team "durable" in project ${JSON.stringify(fs.realpathSync(elsewhere))}. Call team_list with the same projectDirectory and includeDormantTeams: true, then pass a listed teamId or unique teamName in the team parameter.` });
+		const resumed = await successor.execute("team_resume", { team: "durable", projectDirectory, startIdle: true });
+		assert.deepEqual((resumed.details?.teammates as JsonRecord[]).map(({ name, live }) => ({ name, live })), [{ name: "idler", live: true }, { name: "worker", live: true }]);
+		await successor.shutdown("quit");
+
+		const restarted = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		hosts.push(restarted);
+		await restarted.start();
+		assert.deepEqual(restarted.mainMessages, [`${reattachedIntroduction}\nTeam "durable" (team ID: main-restart-durable): idler, worker.`]);
+		assert.deepEqual(readFakePiInvocations(root).slice(-4).map(({ cwd }) => cwd), Array(4).fill(fs.realpathSync(projectDirectory)), "Its teammates keep working in their own project.");
+	});
+}, (7 + 1) * fakePiLaunchBudgetMilliseconds);
 
 test("after main's process dies without shutting down, its next start reattaches the teammates that were running, except Herdr pane teammates", async () => {
 	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {

@@ -197,14 +197,14 @@ function claimedProjectDirectory(filePath: string): string | undefined {
 }
 
 /**
- * The current project's readable manifests, plus the unreadable ones that may belong to it.
+ * One project's readable manifests, plus the unreadable ones that may belong to it. Without a project, those of all projects.
  * A manifest from another Pi Simple Team version or another project never blocks this project.
  */
-export function listTeamManifests(projectDirectory: string): { manifests: TeamManifest[]; unreadable: UnreadableManifest[] } {
+export function listTeamManifests(projectDirectory?: string): { manifests: TeamManifest[]; unreadable: UnreadableManifest[] } {
 	const directory = manifestsDirectory();
 	if (!fs.existsSync(directory)) return { manifests: [], unreadable: [] };
 
-	const resolvedProjectDirectory = canonicalProjectDirectory(projectDirectory);
+	const resolvedProjectDirectory = projectDirectory && canonicalProjectDirectory(projectDirectory);
 	const now = Date.now();
 	const manifests: TeamManifest[] = [];
 	const unreadable: UnreadableManifest[] = [];
@@ -214,7 +214,7 @@ export function listTeamManifests(projectDirectory: string): { manifests: TeamMa
 		try {
 			manifest = parseManifest(filePath);
 		} catch (error) {
-			if ((claimedProjectDirectory(filePath) ?? resolvedProjectDirectory) === resolvedProjectDirectory) unreadable.push({ filePath, error: error instanceof Error ? error.message : String(error) });
+			if (!resolvedProjectDirectory || (claimedProjectDirectory(filePath) ?? resolvedProjectDirectory) === resolvedProjectDirectory) unreadable.push({ filePath, error: error instanceof Error ? error.message : String(error) });
 			continue;
 		}
 		if (manifest.state === "dormant" && !manifest.members.some((member) => member.importPending) && now >= Date.parse(manifest.expiresAt ?? "")) {
@@ -222,13 +222,13 @@ export function listTeamManifests(projectDirectory: string): { manifests: TeamMa
 			fs.rmSync(filePath);
 			continue;
 		}
-		if (manifest.projectDirectory === resolvedProjectDirectory) manifests.push(manifest);
+		if (!resolvedProjectDirectory || manifest.projectDirectory === resolvedProjectDirectory) manifests.push(manifest);
 	}
 	return { manifests: manifests.sort((left, right) => left.id.localeCompare(right.id)), unreadable };
 }
 
 export const uncertainSessionIdRefusal = "could not check whether that exact ID already exists. No new session was created.";
-export const foreignSessionIdRefusal = "that exact ID exists in another project. No new session was created. Cross-project attachment is not supported yet.";
+export const foreignSessionIdRefusal = "that exact ID exists in another project. No new session was created. Pass the absolute JSONL path of the stopped session to attach it.";
 
 function importManifests(directory: string): TeamManifest[] {
 	let files: string[];
@@ -247,8 +247,28 @@ export function registeredSessionLocation(id: string, projectDirectory: string, 
 	return matches.length ? "foreign" : undefined;
 }
 
-/** Checks retained ownership and reserves the import batch before any child can load its session. */
-export function reserveSessionImports(destination: TeamManifest, attachments: readonly SessionAttachment[], managing = false): void {
+export function keepInterrupted(interrupted: TeamManifest["interrupted"], kept: (name: string) => boolean): TeamManifest["interrupted"] {
+	return interrupted && { ...interrupted, teammates: interrupted.teammates.filter(kept), working: interrupted.working.filter(kept) };
+}
+
+/** Takes teammates off a stopped team, whose lease the caller holds. */
+export function removeStoppedTeammates(manifest: TeamManifest, teammateIds: ReadonlyArray<string | undefined>): TeamManifestMember[] {
+	const members = manifest.members.filter(({ teammateId }) => !teammateIds.includes(teammateId));
+	const interrupted = keepInterrupted(manifest.interrupted, (name) => members.some((member) => member.name === name));
+	writeTeamManifest({ ...manifest, members, interrupted, updatedAt: new Date().toISOString() });
+	return members;
+}
+
+/** Ends a move: teammates that joined the new team leave their stopped one, and the others stay there. */
+export function finishMoves(claims: readonly TeamLease[], joinedTeammateIds: ReadonlyArray<string | undefined>): void {
+	for (const claim of claims) {
+		removeStoppedTeammates(readTeamManifest(claim.teamId), joinedTeammateIds);
+		releaseTeamLease(claim);
+	}
+}
+
+/** Checks retained ownership and reserves the import batch before any child can load its session. Claims the stopped teams that attached teammates move from, until finishMoves. */
+export function reserveSessionImports(destination: TeamManifest, attachments: readonly SessionAttachment[], managing = false): TeamLease[] {
 	const directory = manifestsDirectory();
 	fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
 	const lock = path.join(directory, ".session-import-lock");
@@ -258,6 +278,7 @@ export function reserveSessionImports(destination: TeamManifest, attachments: re
 		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		throw new Error(`Session import reservation is already in progress at ${lock}; sessions ${attachments.map((attachment) => attachment.id).join(", ")} remain unclaimed by team ${destination.id}.`);
 	}
+	const claims: TeamLease[] = [];
 	try {
 		let manifests: TeamManifest[];
 		try {
@@ -270,22 +291,28 @@ export function reserveSessionImports(destination: TeamManifest, attachments: re
 		const liveLeases = fs.readdirSync(directory).filter((file) => file.endsWith(".lease")).map((file) => parseLease(path.join(directory, file))).filter((lease) => processIsAlive(lease.processId));
 		const canonicalFile = (file: string): string => fs.existsSync(file) ? fs.realpathSync(file) : path.resolve(file);
 		const seen = new Set<string>();
+		const sources = new Set<string>();
 		for (const attachment of attachments) {
 			if (seen.has(attachment.id)) throw new Error(`Session ${attachment.id} at ${attachment.file ?? destination.projectDirectory} is selected twice for team ${destination.id}.`);
 			seen.add(attachment.id);
 			if (!attachment.file && registeredSessionLocation(attachment.id, destination.projectDirectory, manifests) === "foreign") throw new Error(`Cannot attach session ${attachment.id} in project ${destination.projectDirectory}: ${foreignSessionIdRefusal}`);
-			for (const manifest of manifests) {
-				const member = manifest.members.find((member) => (manifest.projectDirectory === destination.projectDirectory && member.teammateId === attachment.id) || (attachment.file && canonicalFile(member.sessionFile) === attachment.file));
-				const lease = readTeamLeaseState(manifest.id);
-				if (member && managing && manifest.originMainSessionId !== destination.originMainSessionId) throw new Error(`Session ${attachment.id} at ${attachment.file ?? member.sessionFile} is registered outside your management scope. Ask main to handle this session.`);
-				if (member) throw new Error(`Session ${attachment.id} at ${attachment.file ?? member.sessionFile} is ${member.importPending ? "reserved (import pending)" : "listed"} in team ${manifest.id}, main ${lease.mainSessionId ?? manifest.originMainSessionId}, project ${manifest.projectDirectory}${member.showOnHerdrPane && member.live ? "; may still be live in its Herdr pane" : ""}. Use team_resume for registered teammates; attachment does not transfer them.`);
-			}
+			if (attachment.file && destination.members.some((member) => member.teammateId === attachment.id && canonicalFile(member.sessionFile) !== attachment.file)) throw new Error(`Session ${attachment.id} at ${attachment.file} cannot be added to team ${destination.id}: that teammate ID is already assigned to a different session file in this team.`);
+			const registration = manifests.flatMap((team) => team.members.map((member) => ({ team, member })))
+				.find(({ team, member }) => attachment.file ? canonicalFile(member.sessionFile) === attachment.file : team.projectDirectory === destination.projectDirectory && member.teammateId === attachment.id);
+			const startedBy = registration?.team.originMainSessionId ?? attachment.startedBy;
+			if (managing && startedBy && startedBy !== destination.originMainSessionId) throw new Error(`Session ${attachment.id} at ${attachment.file ?? registration!.member.sessionFile} is registered outside your management scope. Ask main to handle this session.`);
+			if (registration?.member.importPending) throw new Error(`Session ${attachment.id} at ${attachment.file ?? registration.member.sessionFile} is reserved (import pending) in team ${registration.team.id}, main ${readTeamLeaseState(registration.team.id).mainSessionId ?? registration.team.originMainSessionId}, project ${registration.team.projectDirectory}${registration.member.showOnHerdrPane && registration.member.live ? "; may still be live in its Herdr pane" : ""}. Use team_resume for registered teammates; attachment does not transfer them.`);
+			if (registration) sources.add(registration.team.id);
 			const mainLease = liveLeases.find((lease) => lease.mainSessionId === attachment.id);
 			if (mainLease && managing) throw new Error(`Session ${attachment.id} at ${attachment.file ?? destination.projectDirectory} is live outside your management scope. Ask main to handle this session.`);
 			if (mainLease) throw new Error(`Session ${attachment.id} at ${attachment.file ?? destination.projectDirectory} is live as main of team ${mainLease.teamId} (lease in ${directory}).`);
-			if (attachment.previousTeam) throw new Error(`Session ${attachment.id} at ${attachment.file} was previously a teammate in ${attachment.previousTeam}. This first version only attaches never-teamed sessions.`);
 		}
+		for (const teamId of sources) claims.push(claimTeamLease(teamId, destination.originMainSessionId));
 		writeTeamManifest(destination);
+		return claims;
+	} catch (error) {
+		claims.forEach(releaseTeamLease);
+		throw error;
 	} finally {
 		fs.rmdirSync(lock);
 	}

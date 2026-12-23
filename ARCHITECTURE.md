@@ -41,7 +41,7 @@ The manifest stores the team ID, display name, canonical project directory, prom
 
 Version-2 manifests store the current teammate fields directly: `systemPrompt`, `forkContext`, `canManageOwnTeams`, `teammateId`, optional `extensionPaths` and `piCliArgs`, and the last reported runtime facts: `model`, `thinking`, and `contextPercent`. The new directory separates the current format from old manifests. There are no old-name aliases or storage adapters. Pi session files remain untouched. A `teammateId` is the Pi session ID.
 
-`team_list` reads only manifests whose canonical project directory matches the current project. Symlinked paths resolve to the same project. A manifest that fails validation never blocks work: other projects ignore it, and `team_list` in its own project reports it under `unreadableManifests`. It still holds its team ID: `team_spawn` refuses any team ID whose manifest file exists, readable or not.
+`team_list` reads only manifests whose canonical project directory matches the selected project: `projectDirectory`, or the current project without it. Symlinked paths resolve to the same project. A manifest that fails validation never blocks work: other projects ignore it, and `team_list` in its own project reports it under `unreadableManifests`. It still holds its team ID: `team_spawn` refuses any team ID whose manifest file exists, readable or not.
 
 Pi session JSONL files are the canonical conversation history for main and teammates. The registry stores no messages or tool results.
 
@@ -97,17 +97,19 @@ The tags are ordinary custom-message content. They do not rewrite inherited syst
 
 `team_add_teammates` requires an active team lease owned by the current main session. The team selector can be omitted when exactly one owned active team exists. New teammates can use RPC or individual Herdr panes.
 
-A teammate definition can attach a stopped, never-teamed session as described below. Existing teammates continue their work. New teammates start as one ready batch unless `startIdle` is true. The result includes the complete roster as lightweight name/ID/live/active records and the whole team's statuses.
+A teammate definition can attach a stopped session as described below. Existing teammates continue their work. New teammates start as one ready batch unless `startIdle` is true. The result includes the complete roster as lightweight name/ID/live/active records and the whole team's statuses.
 
 Every delivered message includes the parent's current team-status map. New participant names therefore reach existing members in ordinary messages, without a roster hook or system-prompt rewrite.
 
-### Spawn/add can reuse a stopped, unregistered conversation
+### Spawn/add can reuse a stopped conversation
 
-Their shared optional `session` field follows `pi --session-id`: an exact current-project ID resumes or creates that ID. An absolute JSONL path must already exist and be valid. It conflicts with `forkContext`. Omitted model/thinking restore Pi’s settings; explicit changes use the existing stopped-session update path. Each accepted import receives the full current team briefing. Returned records include its actual identity/file and `contextRestored`. A never-materialized import keeps its requested ID on restart.
+Their shared optional `session` field follows `pi --session-id`: an exact ID in the team's project resumes or creates that ID. An absolute JSONL path must already exist and be valid. It can belong to another project, where Pi then runs the teammate. It conflicts with `forkContext`. Omitted model/thinking restore Pi’s settings; explicit changes use the existing stopped-session update path. Each accepted import receives the full current team briefing. Returned records include its actual identity/file and `contextRestored`. A never-materialized import keeps its requested ID on restart.
 
-Preflight reads JSONL without Pi’s writable loader, so a refusal cannot repair a newline, migrate history or change settings. Any retained member, own-session teammate breadcrumb, live main lease, foreign project or pending same-session reminder blocks import. Reminder selection is shared with normal restoration: latest records across all entries, not just the active branch. Completed reminders and records copied from another session do not block. Managing teammates still cannot discover foreign team metadata through an import refusal.
+Preflight reads JSONL without Pi’s writable loader, so a refusal cannot repair a newline, migrate history or change settings. A live main lease, an unresolved earlier import, an unavailable saved project or a pending same-session reminder blocks import. Reminder selection is shared with normal restoration: latest records across all entries, not just the active branch. Completed reminders and records copied from another session do not block. A managing teammate can take only teammates that its own session started: the origin main of the team that lists the session, or else the session's own teammate breadcrumb, must name it. Its refusal reveals no foreign team metadata.
 
-A short registry mutex checks and reserves the whole import batch in the destination manifest before child launch. `importPending` remains until the new briefing is accepted. Known-stopped RPC attempts that never registered release their reservations. Already-registered imports keep their attachments after a later sibling fails and recover through `team_resume`, receiving their missing initial briefing before work. Uncertain startup remains reserved, does not expire and cannot resume or auto-reattach. Closing a Herdr pane is not proof that its process exited, so uncertain pane imports stay reserved. This is not a general writer lock: callers must stop source processes, including ordinary Pi sessions or surviving panes Simple Team cannot see. Team transfers and cross-project discovery remain outside this first version.
+A teammate of a stopped team moves. The import claims the old team's lease as `team_resume` does, so a running team refuses with the same error, and holds it until the new team's start ends. A teammate that joined the new team then leaves the old manifest. One that could not start stays in the old team.
+
+A short registry mutex checks and reserves the whole import batch in the destination manifest before child launch. `importPending` remains until the new briefing is accepted. Known-stopped RPC attempts that never registered release their reservations. Already-registered imports keep their attachments after a later sibling fails and recover through `team_resume`, receiving their missing initial briefing before work. Uncertain startup remains reserved, does not expire and cannot resume or auto-reattach. Closing a Herdr pane is not proof that its process exited, so uncertain pane imports stay reserved. This is not a general writer lock: callers must stop source processes, including ordinary Pi sessions or surviving panes Simple Team cannot see.
 
 ### `team_shutdown` makes the team dormant
 
@@ -121,7 +123,7 @@ Expiration never removes or changes a Pi session JSONL file.
 
 ### `team_resume` starts all or selected stopped members
 
-`team_resume` discovers the team through the current project registry. It resumes all stopped members unless the caller selects teammates by name or Pi session ID.
+`team_resume` discovers the team through the selected project's registry entries. Its teammates start in the team's own project. Main's restart looks for its interrupted teams in every project. It resumes all stopped members unless the caller selects teammates by name or Pi session ID.
 
 Resume uses RPC by default. The caller must explicitly request Herdr panes.
 
