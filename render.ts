@@ -516,7 +516,7 @@ function rawResultText(result: unknown, includeNonText = true): string {
 	return typeof result === "string" ? result : (JSON.stringify(result) ?? String(result));
 }
 
-function salientArg(args: unknown): string {
+export function salientArg(args: unknown): string {
 	if (args && typeof args === "object" && !Array.isArray(args)) {
 		for (const value of Object.values(args)) {
 			if (typeof value === "string" && value.trim()) return inlineText(value);

@@ -97,8 +97,9 @@ Basic sanity flow — use it as a skeleton for testing the behavior you want.
 5. Verify the outer border and fixed status, message, and log widgets. Confirm the newest fitting messages and log entries remain chronological.
 6. Use long names, status phrases, messages, and log entries. Verify middle truncation, aligned status columns, and right-aligned timestamps.
 7. Press scrolling keys and resize the terminal. Verify the regions never scroll, jump, or exceed the overlay bounds.
-8. Press Up and Down. Verify the focus marker moves only between the message and log widgets and no region moves.
+8. Press Up and Down. Verify the focus marker moves only between the status, message and log widgets and no region moves.
 9. Press Enter on each widget. Verify it expands under the team header, shows older content than the dashboard, and keeps refreshing live.
-10. In the zoomed log, select a tool call with Up/Down and press Enter, then open a second call the same way. Verify both stay open with their input and output, and Enter on one call's header collapses only that call.
-11. Press Esc in a zoomed widget. Verify it returns to the dashboard. Press Esc again and verify the overlay closes.
-12. Spawn a second team and reopen `/team`. Verify the picker lists both teams with each teammate's status, pulses before working teammates only, and opens the selected dashboard.
+10. In the zoomed status, open two teammates with Enter. Verify the right edge shows the pulse while a teammate works and its idle time after, and that Down stops at a long brief, which Enter shows whole. With a team of one, verify that its teammate is already open.
+11. In the zoomed log, select a tool call with Up/Down and press Enter, then open a second call the same way. Verify both stay open with their input and output, and Enter on one call's header collapses only that call.
+12. Press Esc in a zoomed widget. Verify it returns to the dashboard. Press Esc again and verify the overlay closes.
+13. Spawn a second team and reopen `/team`. Verify the picker lists both teams with each teammate's status, pulses before working teammates only, and opens the selected dashboard.

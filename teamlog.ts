@@ -92,7 +92,7 @@ const ELAPSED_TIERS = [
 ] as const;
 
 /** formatElapsed(12 * 60_000) === "12m"; formatElapsed(33 * 3_600_000) === "1d 9h"; formatElapsed(5 * 86_400_000) === "5d" */
-function formatElapsed(elapsedMilliseconds: number): string {
+export function formatElapsed(elapsedMilliseconds: number): string {
 	const tier = ELAPSED_TIERS.findIndex(({ until }) => elapsedMilliseconds < until);
 	const hours = Math.floor(elapsedMilliseconds / HOUR_MILLISECONDS);
 	switch (tier) {

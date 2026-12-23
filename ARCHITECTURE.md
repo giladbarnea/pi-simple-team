@@ -212,7 +212,7 @@ Messages, context usage, and logs share `targets`. A team selects its teammates.
 
 `index.ts` registers `/team` only in the parent runtime. Its handler passes `openTeamOverview()` a source bound to that extension runtime's private owner symbol.
 
-`ownedTeamSnapshots(owner, pulse)` is the view and data boundary. It filters the module-level team map by owner, then builds a `TeamSnapshot` with each owned team's metadata, roster, statuses, teammate facts, and log. When a team has working teammates, the `working` field carries their names, based on the same `isWorking` predicate as the editor row, and the current pulse frame. Views derive the count from the names. The ownership check prevents one Pi session's dashboard from exposing another session's teams.
+`ownedTeamSnapshots(owner, pulse)` is the view and data boundary. It filters the module-level team map by owner, then builds a `TeamSnapshot` with each owned team's metadata, roster, statuses, teammate facts, log, and a dossier per teammate: its brief, session ID, when it last started or stopped working, and the first log row that can be about it. Only `/team` reads dossiers; no tool result carries them. When a team has working teammates, the `working` field carries their names, based on the same `isWorking` predicate as the editor row, and the current pulse frame. Views derive the count from the names. The ownership check prevents one Pi session's dashboard from exposing another session's teams.
 
 `team-ui.ts` owns the read-only presentation layer. It defines `TeamSnapshot`, accepts only a `TeamSnapshotSource`, and never imports or changes `TeamState`. The view cannot send messages, change statuses, or reach teammate processes.
 
@@ -222,9 +222,11 @@ With no snapshots, the command renders an empty state. One snapshot opens direct
 
 The 90% overlay has one outer frame and fixed bordered regions for metadata, status, messages, and the non-message log. Region heights depend on the terminal height, not incoming data, so updates cannot move the boundaries. The dashboard itself does not scroll.
 
-Up and Down focus Messages or Log; Enter zooms the focused widget under a breadcrumb. Inside a zoom, Up and Down select rows, Page Up/Down scroll by screen, and the fullscreen TUI also accepts wheel scrolling. The newest selected row follows arrivals; an older row stays selected by log sequence. Enter expands a message as Markdown or a Log row as retained detail; a tool call has separate Input and Output sections, labeled in the Log margin, and several calls can stay open. Esc returns to the dashboard and drops all expansions. Esc on the dashboard closes the overlay. Selection keys honor the same `tui.select.*` bindings as the team picker.
+Up and Down focus Status, Messages or Log; Enter zooms the focused widget under a breadcrumb. Inside a zoom, Up and Down select rows, Page Up/Down scroll by screen, and the fullscreen TUI also accepts wheel scrolling. The newest selected row follows arrivals; an older row stays selected by log sequence. Enter expands a message as Markdown or a Log row as retained detail; a tool call has separate Input and Output sections, labeled in the Log margin, and several calls can stay open. Esc returns to the dashboard and drops all expansions. Esc on the dashboard closes the overlay. Selection keys honor the same `tui.select.*` bindings as the team picker.
 
-`team-zoom.ts` owns the zoom layout and caches each open section's prepared text and current-width wrapping. `team-viewport.ts` resolves sequence-based selection and draws only the visible slice.
+The zoomed Status lists every teammate in roster order, starting at the first; a team of one opens by itself. Enter opens a teammate into labeled details in the Log's margin look, and several can stay open. Up and Down stop only at texts with more to show. The right edge shows the working pulse or the idle time, and nothing for a stopped teammate. The current call, the call counts and the last messages come from the log: they cover what it still holds, and start empty when main restarts. The dossier does not. Rows about a removed teammate of the same name don't count. A call that a killed process left open is no longer the current one once the next process starts. A message counts as received when the teammate's process has accepted it. The startup briefing never shows as a received message: its individual part is the brief, and the team's shared instructions, which it also holds, show only in Messages.
+
+`team-zoom-status.ts` owns the zoomed Status. It reads the log once per change, and keeps all column layout in its last methods. A panel under 60 columns, which means a terminal of up to 72, takes the narrow layout: the details start at the selection bar's column, each label sits on a line of its own, and the model, context and other facts move from the teammate's row to a row of their own. `team-zoom.ts` owns the Messages and Log zoom layout and caches each open section's prepared text and current-width wrapping. `team-viewport.ts` resolves sequence-based selection and draws only the visible slice.
 
 The status region shows at most the five most recently updated participants. It fits only whole participants, after each feed gets its own minimum height. Messages keeps a sender row, one body row, and an omission marker. Team Log keeps one row. It aligns the name, status word, and phrase columns, then right-aligns timestamps.
 
@@ -240,6 +242,7 @@ The dashboard shows only live teams owned by the current parent runtime. Dormant
 
 - `index.ts`: team lifecycle tools, live state, owner-scoped dashboard snapshots, transport startup, and message delivery
 - `team-ui.ts`: `/team` selection, live refresh, and bounded dashboard rendering
+- `team-zoom-status.ts`: the zoomed Status and the facts it draws from the log
 - `team-registry.ts`: manifests, project discovery, expiry, and leases
 - `child-tools.ts`: child callbacks and teammate tools
 - `shared-renderers.ts`: registers each tool and shares its renderers with Pretty Codemode, so nested calls in Code Mode draw like direct ones

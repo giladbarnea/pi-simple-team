@@ -80,7 +80,7 @@ Main agent:
 
 `/team` is for you, not another agent tool. It opens a live overlay of recent statuses, messages and the event log, without turning the main agent into a status relay.
 
-`↑`/`↓` selects the messages or the log, `Enter` zooms in, and `Esc` goes back. Inside a zoom, `Enter` expands a row: a message in full, or a tool call's input and output.
+`↑`/`↓` selects the status, the messages or the log, `Enter` zooms in, and `Esc` goes back. Inside a zoom, `Enter` expands a row: what a teammate is doing and was told, a message in full, or a tool call's input and output.
 
 [![The live team dashboard showing statuses, messages, and recent events](https://raw.githubusercontent.com/giladbarnea/pi-simple-team/main/screenshots/team-view.png)](https://raw.githubusercontent.com/giladbarnea/pi-simple-team/main/screenshots/team-view.png)
 

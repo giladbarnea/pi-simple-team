@@ -42,6 +42,7 @@ import { appendTeamLog, filterTeamLog, normalizeChildEvent, pageTeamLog, preview
 import { actorHueToken, clickToggledTeamMessages, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey, type TeammateView, type TeamMessageDetails } from "./render.ts";
 import { offerTeamRows, reattachedMessageType, teamRowRenderers } from "./offered-rows.ts";
 import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
+import type { TeammateDossier } from "./team-zoom-status.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { resolveTargets, resolveTeammates, interruptedTeammateIds, findUnknownTarget, unknownTargetMessage, targetDescription, interruptDescription, type DormantTeammateMatch, type SelectableTeam } from "./team-selection.ts";
@@ -114,6 +115,10 @@ interface TeammateState {
 	/** The error status an unconfirmed delivery set. Later work from the teammate replaces it. */
 	unconfirmedDelivery?: TeamStatus;
 	pendingTurnDeliveries: number;
+	/** When this teammate last started or stopped working, for the /team overlay only. */
+	workChangedAt?: number;
+	/** The first log row that can be about this teammate. Earlier ones under its name are about a removed one. */
+	firstLogSequence: number;
 	deliveryQueue: Promise<void>;
 }
 
@@ -636,6 +641,16 @@ function teammateViews(team: TeamState): Record<string, TeammateView> {
 	}]));
 }
 
+/** What /team's zoomed Status shows beyond the teammate row. It stays in main's process. */
+function teammateDossiers(team: TeamState): Record<string, TeammateDossier> {
+	return Object.fromEntries([...team.members.values()].map((teammate) => [teammate.name, {
+		brief: teammate.prompt,
+		sessionId: teammate.sessionId,
+		workChangedAt: teammate.workChangedAt,
+		firstLogSequence: teammate.firstLogSequence,
+	}]));
+}
+
 /** @example workingTeammates(stoppingTeam) // [] */
 function workingTeammates(team: TeamState): TeammateState[] {
 	return team.stopping ? [] : [...team.members.values()].filter(isWorking);
@@ -649,7 +664,9 @@ function ownedWorkingTeammates(owner: symbol): Array<{ team: string; name: strin
 function changeWorking(team: TeamState, teammate: TeammateState, change: () => void): void {
 	const previous = isWorking(teammate);
 	change();
-	if (previous !== isWorking(teammate)) team.workingChanged();
+	if (previous === isWorking(teammate)) return;
+	teammate.workChangedAt = Date.now();
+	team.workingChanged();
 }
 
 function ownedTeamSnapshots(owner: symbol, pulse: string | undefined): TeamSnapshot[] {
@@ -663,6 +680,7 @@ function ownedTeamSnapshots(owner: symbol, pulse: string | undefined): TeamSnaps
 				roster: [...team.members.keys()],
 				statuses: formatStatus(team),
 				teammates: teammateViews(team),
+				dossiers: teammateDossiers(team),
 				log: [...team.log],
 				working: names.length > 0 && pulse !== undefined ? { names, pulse } : undefined,
 			};
@@ -756,6 +774,7 @@ function createTeammateState(teammateSpec: Teammate, attachment?: ReturnType<typ
 		alive: true,
 		active: false,
 		pendingTurnDeliveries: 0,
+		firstLogSequence: 1,
 		pendingSettingsUpdates: 0,
 		deliveryQueue: Promise.resolve(),
 	};
@@ -2393,6 +2412,7 @@ export default function (pi: ExtensionAPI) {
 					team.manifest = manifest;
 				}
 				for (const teammate of addedTeammates) {
+					teammate.firstLogSequence = team.nextLogSequence;
 					team.members.set(teammate.name, teammate);
 					team.statuses.set(teammate.name, status("idle", "Spawned"));
 				}

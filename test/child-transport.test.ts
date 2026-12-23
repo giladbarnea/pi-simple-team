@@ -270,6 +270,13 @@ const server = http.createServer(async (request, response) => {
   if (body.args.message === "reject-this-message" || process.env.PI_SIMPLE_TEAM_TEST_REJECT_MEMBER === body.args.to) {
     response.writeHead(503); response.end("planned delivery failure"); return;
   }
+  if (body.args.message === "start-a-call" || body.args.message === "only-think") {
+    fs.writeFileSync(sessionFile, JSON.stringify({ type: "session", id: sessionId }) + "\\n");
+    await parent("event", { event: { type: "agent_start" } });
+    if (body.args.message === "start-a-call") await parent("event", { event: { type: "tool_execution_start", toolName: "bash", toolCallId: "open-call", args: { command: "npm test" } } });
+    response.end(JSON.stringify({ accepted: true }));
+    return;
+  }
   if (body.args.message === "publish-failure-to-peer") await parent("team_send_message", { targets: ["recipient"], message: "reject-this-message" });
   if (body.args.message === "report-runtime-facts") {
     await parent("event", { event: { type: "runtime_facts", model: "fake/fake-model", thinking: "off", contextPercent: 57.4 } });
@@ -675,6 +682,94 @@ test("the /team picker marks exactly the working teammates with the editor's pul
 		await host.shutdown();
 		fake.restore();
 	}
+});
+
+/** Runs `check` on /team's zoomed Status of a real team of one, `reviewer`, which is open from the start. */
+async function withZoomedStatus(check: (tools: { host: ExtensionHost; frame: () => string; send: (message: string) => Promise<unknown>; kill: () => void; teammateId: string }) => Promise<void>): Promise<void> {
+	const fake = installFakeCommands();
+	const pane = editorPane();
+	const host = new ExtensionHost(pane.context);
+	const theme = { bold: (text: string) => text, fg: (_token: string, text: string) => text };
+	let overlay: Component | undefined;
+	try {
+		const spawned = await host.execute("team_spawn", { teamName: "zoomed-status", commonPrompt: "Work.", startIdle: true, teammates: [{ name: "reviewer", systemPrompt: "Check the picker.", model: "fake/fake-model" }] });
+		const { teammateId } = (spawned.details as { teammates: Array<{ teammateId: string }> }).teammates[0]!;
+		await host.commands.get("team")!.handler("", { mode: "tui", ui: { custom: (factory: (tui: TUI, palette: typeof theme, keybindings: unknown, done: () => void) => Component) => {
+			overlay = factory({ terminal: { rows: 40 }, requestRender: () => undefined } as unknown as TUI, theme, {}, () => undefined);
+		} } } as unknown as ExtensionCommandContext);
+		const frame = (): string => stripVTControlCharacters(overlay!.render(120).join("\n"));
+		frame();
+		overlay!.handleInput!("\u001b[A");
+		overlay!.handleInput!("\r");
+		await check({ host, frame, teammateId,
+			send: (message) => host.execute("team_send_message", { targets: ["reviewer"], message }),
+			kill: () => void process.kill(Number(readyRecord(fake.eventsPath, "reviewer")!.pid), "SIGKILL"),
+		});
+	} finally {
+		setSystemTime();
+		overlay?.handleInput?.("\u001b");
+		overlay?.handleInput?.("\u001b");
+		await host.shutdown();
+		fake.restore();
+	}
+}
+
+test("the zoomed Status opens a real teammate with its brief and session, and tells work from idleness (issue 73)", async () => {
+	await withZoomedStatus(async ({ frame, send, teammateId }) => {
+		assert.match(frame(), new RegExp(`idle│[\\s\\S]*brief {2}Check the picker\\.[\\s\\S]*session {2}${teammateId}`), "A teammate that never worked is idle, with no time.");
+		assert.doesNotMatch(frame(), /received/, "Its startup briefing is not a message.");
+		await send("Do the work");
+		await waitFor(() => /received {2}Do the work/.test(frame()));
+		setSystemTime(new Date(Date.now() + 90_000));
+		assert.match(frame(), /[●•]{3} 1m│/);
+		await send("complete-this-run");
+		await waitFor(() => / idle│/.test(frame()));
+		setSystemTime(new Date(Date.now() + 90_000));
+		assert.match(frame(), / idle 1m│/);
+	});
+});
+
+test("the zoomed Status never shows a killed process's call as the current one (issue 73)", async () => {
+	await withZoomedStatus(async ({ host, frame, send, kill }) => {
+		await send("start-a-call");
+		// The startup briefing and this message.
+		await waitForAsync(async () => (await teamLogRows(host, "zoomed-status")).filter(({ kind }) => kind === "ack").length === 2, 5_000);
+		assert.match(frame(), /now {2}bash · npm test/);
+		kill();
+		await waitFor(() => /reviewer +stopped/.test(frame()));
+		await host.execute("team_resume", { team: "zoomed-status", startIdle: true });
+		await send("only-think");
+		await waitFor(() => /received {2}only-think/.test(frame()));
+		assert.match(frame(), /[●•]{3}│[\s\S]*last {2}bash · npm test/, "It works again, and the old call is only its last one.");
+	});
+});
+
+test("the zoomed Status starts a new teammate empty when it reuses a removed one's name (issue 73)", async () => {
+	await withZoomedStatus(async ({ host, frame, send }) => {
+		await send("start-a-call");
+		await waitFor(() => /received {2}start-a-call/.test(frame()));
+		await send("complete-this-run");
+		await waitFor(() => / idle│/.test(frame()));
+		await host.execute("team_remove_teammates", { teammates: ["reviewer"] });
+		await host.execute("team_add_teammates", { startIdle: true, teammates: [{ name: "reviewer", systemPrompt: "Check the header.", model: "fake/fake-model" }] });
+		assert.match(frame(), /brief {2}Check the header\./);
+		assert.doesNotMatch(frame(), /(now|last|calls|sent|received) {2}/);
+	});
+});
+
+test("the zoomed Status never shows a message that failed to arrive as received (issue 73)", async () => {
+	await withZoomedStatus(async ({ frame, send, kill }) => {
+		await send("Do the work");
+		await waitFor(() => /received {2}Do the work/.test(frame()));
+		await send("reject-this-message");
+		await waitFor(() => /planned delivery failure/.test(frame()));
+		assert.match(frame(), /received {2}Do the work/);
+		kill();
+		await waitFor(() => /reviewer +stopped/.test(frame()));
+		await send("To a stopped teammate");
+		await waitFor(() => /not ready/.test(frame()));
+		assert.match(frame(), /received {2}Do the work/);
+	});
 });
 
 /** A second, standalone Pi Wake install: its own copy of the package files, so it loads as a separate module, as Pi loads two installs. */
