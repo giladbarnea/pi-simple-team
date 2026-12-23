@@ -7,10 +7,9 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { EditorRows } from "./editor-rows.ts";
-import { useModelNames } from "./model-names.ts";
 import { formatModelReference, formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
 import { validatePiCliArgs, type ValidatedPiCliArgs } from "./pi-cli-args.ts";
 import { registerReminders } from "@giladbarnea/pi-wake";
@@ -37,7 +36,8 @@ import {
 	type TeamManifestMember,
 } from "./team-registry.ts";
 import { appendTeamLog, filterTeamLog, normalizeChildEvent, pageTeamLog, preview, renderTeamLogPage, type TeamLogEntry } from "./teamlog.ts";
-import { actorHueToken, clickToggledTeamMessages, contentMessageKey, renderContextUsageCall, renderContextUsageResult, renderReattachedMessage, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey, type TeammateView, type TeamMessageDetails } from "./render.ts";
+import { actorHueToken, clickToggledTeamMessages, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey, type TeammateView, type TeamMessageDetails } from "./render.ts";
+import { offerTeamRows, reattachedMessageType, teamRowRenderers } from "./offered-rows.ts";
 import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -147,7 +147,6 @@ const defaultRpcShutdownGraceMilliseconds = 1_000;
 /** Time for main's own shutdown to mark its teams before an exit notice is sent, for signals that reach main and its teammates together. */
 const exitNoticeGraceMilliseconds = 2_000;
 const teamMessageType = "pi-simple-team";
-const reattachedMessageType = "pi-simple-team-reattached";
 const teams = new Map<string, TeamState>();
 const callbackToken = crypto.randomBytes(24).toString("hex");
 let callbackServer: http.Server | undefined;
@@ -377,7 +376,8 @@ async function deliverToTeammate(team: TeamState, from: string, recipient: Teamm
 	await deliverMessage(team, from, recipient, message, formattedMessage, interrupt, triggerTurn);
 }
 
-function queueDelivery(team: TeamState, from: string, recipient: TeammateState, message: string, interrupt: boolean, triggerTurn = true): Promise<void> {
+/** Delivers after the messages already waiting for the recipient, or `ahead` of them, which only its restart may do. */
+function queueDelivery(team: TeamState, from: string, recipient: TeammateState, message: string, interrupt: boolean, triggerTurn = true, ahead = false): Promise<void> {
 	appendTeamLog(team, {
 		team: team.name,
 		teammate: recipient.name,
@@ -387,11 +387,11 @@ function queueDelivery(team: TeamState, from: string, recipient: TeammateState, 
 		details: { from, to: recipient.name, interrupt, message, triggerTurn },
 	});
 	if (triggerTurn) changeWorking(team, recipient, () => { recipient.pendingTurnDeliveries += 1; });
-	const delivery = recipient.deliveryQueue.then(() => deliverToTeammate(team, from, recipient, message, interrupt, triggerTurn)).finally(() => {
+	const delivery = (ahead ? Promise.resolve() : recipient.deliveryQueue).then(() => deliverToTeammate(team, from, recipient, message, interrupt, triggerTurn)).finally(() => {
 		if (triggerTurn) changeWorking(team, recipient, () => { recipient.pendingTurnDeliveries -= 1; });
 		if (team.members.get(recipient.name) === recipient) persistActiveTeamManifest(team);
 	});
-	recipient.deliveryQueue = delivery.catch(() => undefined);
+	if (!ahead) recipient.deliveryQueue = delivery.catch(() => undefined);
 	return delivery;
 }
 
@@ -514,7 +514,7 @@ function recordQuit(team: TeamState, teammate: TeammateState, signal: unknown): 
 	scheduleEndNotice(team, teammate, `shut down${afterSignal}`, `its Pi received ${signal} and shut down in order. ${signalReasons[signal as ShutdownSignal]}`, "Use team_resume to restart it if you still need it.");
 }
 
-async function kickoffTeammates(team: TeamState, teammates: TeammateState[], startIdle: boolean, resumption?: { instructions?: string; emptyRestarts: TeammateState[]; settings?: ReadonlyMap<string, PreparedTeammateUpdate> }): Promise<void> {
+async function kickoffTeammates(team: TeamState, teammates: TeammateState[], startIdle: boolean, resumption?: { instructions?: string; emptyRestarts: TeammateState[]; settings?: ReadonlyMap<string, PreparedTeammateUpdate> }, ahead = false): Promise<void> {
 	const outcomes = await Promise.allSettled(teammates.map((teammate) => {
 		const initialize = !resumption || resumption.emptyRestarts.includes(teammate) || teammate.needsBriefing;
 		const message = [
@@ -522,7 +522,7 @@ async function kickoffTeammates(team: TeamState, teammates: TeammateState[], sta
 			resumption && composeResumptionMessage(team.name, teammate.name, teammate.lastModelActivityAt, resumption.instructions),
 			resumption?.settings?.has(teammate.name) && composeSettingsMessage(describeSettings(resumption.settings.get(teammate.name)!.requested), []),
 		].filter(Boolean).join("\n\n");
-		return queueDelivery(team, "main", teammate, message, false, !startIdle).then(() => {
+		return queueDelivery(team, "main", teammate, message, false, !startIdle, ahead).then(() => {
 			teammate.needsBriefing = undefined;
 			teammate.importPending = undefined;
 		});
@@ -956,7 +956,7 @@ function requireNoLifecycleStart(teammate: TeammateState): void {
 
 /**
  * Restarts a live teammate on its own session with new settings, through the start path that ends its previous process or pane first.
- * It runs after the deliveries already queued for the teammate, and later deliveries reach the restarted runtime. The teammate keeps its status, including a failed run's error.
+ * It runs after the deliveries already queued for the teammate, and later deliveries reach the restarted runtime, after the restart's own messages. The teammate keeps its status, including a failed run's error.
  * A teammate without a saved session restarts empty and gets its briefing staged again, as team_resume does.
  */
 function restartWithSettings(team: TeamState, teammate: TeammateState, { requested, settings }: PreparedTeammateUpdate, liveUpdate: "immediate" | "held" = "immediate"): Promise<RestartOutcome> {
@@ -997,13 +997,16 @@ async function restartOnOwnSession(
 		persistActiveTeamManifest(team);
 		return { sessionFile, stoppedTeams };
 	});
-	teammate.deliveryQueue = restart.then(() => undefined, () => undefined);
-	try {
-		const { sessionFile, stoppedTeams } = await restart;
-		if (sessionFile === undefined || teammate.needsBriefing) await kickoffTeammates(team, [teammate], true);
+	// Messages sent during the restart wait behind the closing message, which would otherwise call them earlier conversation.
+	const grounded = restart.then(async ({ sessionFile, stoppedTeams }) => {
+		if (sessionFile === undefined || teammate.needsBriefing) await kickoffTeammates(team, [teammate], true, undefined, true);
 		const { message, triggerTurn } = closingMessage(stoppedTeams);
-		await queueDelivery(team, "main", teammate, message, false, triggerTurn);
+		await queueDelivery(team, "main", teammate, message, false, triggerTurn, true);
 		return { contextRestored: sessionFile !== undefined };
+	});
+	teammate.deliveryQueue = grounded.then(() => undefined, () => undefined);
+	try {
+		return await grounded;
 	} finally {
 		teammate.lifecycleStart = undefined;
 	}
@@ -1873,7 +1876,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), sessionTeammateRoster), teamMessageKey));
-	pi.registerMessageRenderer(reattachedMessageType, clickToggledTeamMessages((message, options, theme) => renderReattachedMessage(message, options, theme, sessionTeammateRoster), contentMessageKey));
+	if (!childRuntimeConfig) offerTeamRows(pi, sessionTeammateRoster);
 
 	pi.registerCommand("team", {
 		description: "Open a read-only team overview",
@@ -1981,16 +1984,7 @@ export default function (pi: ExtensionAPI) {
 		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, { deliverAs: "nextTurn" });
 	});
 
-	const spawnRenderers: ToolRenderers = {
-		renderShell: "self",
-		renderCall: (args, theme, context) => renderTeamToolCall("team_spawn", args, theme, context, sessionTeammateRoster),
-		renderResult: (result, options, theme, context) => renderTeamToolResult("team_spawn", result, options, theme, context, getMarkdownTheme(), sessionTeammateRoster),
-	};
-	// team_spawn's schema names the session's models, so it registers at session_start. On /reload, /resume and /fork, Pi redraws earlier rows before that, and each row keeps the renderers it was built with.
-	pi.registerToolRenderer((toolName, next) => next() ?? (toolName === "team_spawn" ? spawnRenderers : undefined));
-
 	pi.on("session_start", (_event, context) => {
-		useModelNames(context.modelRegistry);
 		const scopedModels = (context as typeof context & { scopedModels?: ReadonlyArray<{ model: ModelReference }> }).scopedModels ?? [];
 		const modelGuidance = formatScopedModelGuidance(scopedModels.map(({ model }) => model));
 		registerSharedTool(
@@ -1999,7 +1993,7 @@ export default function (pi: ExtensionAPI) {
 				name: "team_spawn",
 				label: "Team Spawn",
 				description: "Spawn a versatile team of agents. It can also be used as a regular background agent spawn in a one-person team. You are automatically part of the team as main. Do not include yourself in teammates. Use `team_resume` to continue an existing team, or `team_add_teammates` to grow one.",
-				...spawnRenderers,
+				...teamRowRenderers("team_spawn", sessionTeammateRoster),
 				parameters: Type.Object({
 					teamName: Type.String({ description: "Name for the new team" }),
 					commonPrompt: Type.String({ description: "Shared instructions for all teammates, delivered in the custom startup briefing" }),

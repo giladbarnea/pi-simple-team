@@ -1337,6 +1337,33 @@ realPi("team_reload_teammates restarts live teammates with their settings unchan
 	});
 });
 
+realPi("a message sent while a teammate restarts arrives after the restart's own messages", () => {
+	const restarts = [
+		{ name: "reload", startIdle: false, tool: "team_reload_teammates", params: { teammates: ["x"] }, order: /This session has resumed\.[\s\S]*Long task\./ },
+		{ name: "settings update", startIdle: false, tool: "team_update_teammates", params: { teammates: [{ teammate: "x", thinking: "high" }] }, order: /Main changed your configuration[\s\S]*Long task\./ },
+		{ name: "reload of a teammate that never ran", startIdle: true, tool: "team_reload_teammates", params: { teammates: ["x"] }, order: /You are x, a teammate on team update\.[\s\S]*This session has resumed\.[\s\S]*Long task\./ },
+	];
+	for (const { name, startIdle, tool, params, order } of restarts) test(name, async () => {
+		await withMain(async (main, directory) => {
+			const shutdown = holdPiShutdown(directory, 5_000);
+			await main.spawn(startIdle, [{ name: "x", extensionPaths: [shutdown.extensionPath] }]);
+			if (!startIdle) await finishFirstTurns(main);
+			const restart = main.execute(tool, params);
+			void restart.catch(() => undefined);
+			try {
+				await main.waitFor("x's held shutdown", () => fs.existsSync(shutdown.started));
+				await main.execute("team_send_message", { targets: ["x"], message: "Long task." });
+			} finally {
+				shutdown.release();
+			}
+			await restart;
+			const withTask = (): ModelRequest | undefined => main.modelRequests.find((request) => conversationText(request).includes("Long task."));
+			await main.waitFor("x's turn on the message", () => withTask() !== undefined);
+			assert.match(conversationText(withTask()!), order);
+		});
+	});
+});
+
 realPi("team_resume refuses a resumptionPrompt for a named running teammate (#96)", () => {
 	test("nothing is resumed and the running teammate gets nothing; a stopped teammate named alone still resumes with the prompt", async () => {
 		await withMain(async (main, directory) => {

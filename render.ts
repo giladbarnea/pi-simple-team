@@ -28,7 +28,8 @@ interface ToolRenderContextLike {
 	toolCallId?: string;
 }
 
-export type TeamToolName = "team_spawn" | "team_list" | "team_resume" | "team_add_teammates" | "team_update_teammates" | "team_reload_teammates" | "team_remove_teammates" | "team_send_message" | "team_status" | "team_log" | "team_shutdown";
+export const teamToolNames = ["team_spawn", "team_list", "team_resume", "team_add_teammates", "team_update_teammates", "team_reload_teammates", "team_remove_teammates", "team_send_message", "team_status", "team_log", "team_shutdown"] as const;
+export type TeamToolName = (typeof teamToolNames)[number];
 
 export interface TeamStatusView {
 	word: string;

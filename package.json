@@ -32,14 +32,17 @@
     "screenshots/team-log-multiple.png",
     "screenshots/team-status-multiple.png",
     "screenshots/team-view.png",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "bun test"
+    "test": "bun test",
+    "version": "perl -pi -e 's/^## Unreleased$/## $ENV{npm_new_version}/' CHANGELOG.md && npm run prepublishOnly && git add CHANGELOG.md",
+    "prepublishOnly": "! grep -n '^##[^#]' CHANGELOG.md | grep -vE ':## [0-9]+[.][0-9]+[.][0-9]+$'"
   },
   "dependencies": {
-    "@giladbarnea/pi-wake": "1.0.12",
+    "@giladbarnea/pi-wake": "1.0.13",
     "soft-skills": "2.1.6"
   },
   "bundledDependencies": [
