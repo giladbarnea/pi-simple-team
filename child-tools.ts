@@ -1,6 +1,7 @@
 import * as http from "node:http";
 import * as net from "node:net";
 import { defineTool, getMarkdownTheme, type AgentActivityOutcome, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { mainSendRenderers, offerTeamRows } from "./offered-rows.ts";
 import { registerSharedTool } from "./shared-renderers.ts";
 import { Type } from "typebox";
 import { formatContextWindowReport, requireKnownContextUsage } from "./context-window.ts";
@@ -383,9 +384,8 @@ function startChildRuntime(pi: ExtensionAPI, config: ChildRuntimeConfig): void {
 export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig): void {
 	/** A teammate's status always targets its parent team, so its rows name that team. */
 	const parentTeamView = (args: { gerund?: string; phrase?: string }): JsonRecord => ({ ...args, team: config.teamName });
-	/** A message to main renders as a Team Send addressed to main. */
-	const mainSendView = (args: { message: string }): JsonRecord => ({ targets: ["main"], message: args.message });
 	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), config.participants), teamMessageKey));
+	offerTeamRows(pi, config.participants);
 	startChildRuntime(pi, config);
 
 	registerSharedTool(
@@ -431,9 +431,7 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 			name: "send_main_message",
 			label: "Team Main",
 			description: "Send a message to the main agent.",
-			renderShell: "self",
-			renderCall: (args, theme, context) => renderTeamToolCall("team_send_message", mainSendView(args), theme, context, config.participants),
-			renderResult: (result, options, theme, context) => renderTeamToolResult("team_send_message", result, options, theme, { ...context, args: mainSendView(context.args) }, getMarkdownTheme(), config.participants),
+			...mainSendRenderers(config.participants),
 			parameters: Type.Object({
 				message: Type.String({ description: "Message to send to the main agent" }),
 			}, { additionalProperties: false }),

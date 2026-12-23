@@ -9,6 +9,7 @@ function teammateApi(events = createEventBus(), onRegister: (tool: ToolDefinitio
 	const api = {
 		on: () => undefined,
 		registerMessageRenderer: () => undefined,
+		registerToolRenderer: () => undefined,
 		events,
 		registerTool: (tool: ToolDefinition) => {
 			onRegister(tool);

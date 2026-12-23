@@ -7,10 +7,9 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { EditorRows } from "./editor-rows.ts";
-import { useModelNames } from "./model-names.ts";
 import { formatModelReference, formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
 import { validatePiCliArgs, type ValidatedPiCliArgs } from "./pi-cli-args.ts";
 import { registerReminders } from "@giladbarnea/pi-wake";
@@ -37,7 +36,8 @@ import {
 	type TeamManifestMember,
 } from "./team-registry.ts";
 import { appendTeamLog, filterTeamLog, normalizeChildEvent, pageTeamLog, preview, renderTeamLogPage, type TeamLogEntry } from "./teamlog.ts";
-import { actorHueToken, clickToggledTeamMessages, contentMessageKey, renderContextUsageCall, renderContextUsageResult, renderReattachedMessage, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey, type TeammateView, type TeamMessageDetails } from "./render.ts";
+import { actorHueToken, clickToggledTeamMessages, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey, type TeammateView, type TeamMessageDetails } from "./render.ts";
+import { offerTeamRows, reattachedMessageType, teamRowRenderers } from "./offered-rows.ts";
 import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -147,7 +147,6 @@ const defaultRpcShutdownGraceMilliseconds = 1_000;
 /** Time for main's own shutdown to mark its teams before an exit notice is sent, for signals that reach main and its teammates together. */
 const exitNoticeGraceMilliseconds = 2_000;
 const teamMessageType = "pi-simple-team";
-const reattachedMessageType = "pi-simple-team-reattached";
 const teams = new Map<string, TeamState>();
 const callbackToken = crypto.randomBytes(24).toString("hex");
 let callbackServer: http.Server | undefined;
@@ -1873,7 +1872,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), sessionTeammateRoster), teamMessageKey));
-	pi.registerMessageRenderer(reattachedMessageType, clickToggledTeamMessages((message, options, theme) => renderReattachedMessage(message, options, theme, sessionTeammateRoster), contentMessageKey));
+	if (!childRuntimeConfig) offerTeamRows(pi, sessionTeammateRoster);
 
 	pi.registerCommand("team", {
 		description: "Open a read-only team overview",
@@ -1981,16 +1980,7 @@ export default function (pi: ExtensionAPI) {
 		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, { deliverAs: "nextTurn" });
 	});
 
-	const spawnRenderers: ToolRenderers = {
-		renderShell: "self",
-		renderCall: (args, theme, context) => renderTeamToolCall("team_spawn", args, theme, context, sessionTeammateRoster),
-		renderResult: (result, options, theme, context) => renderTeamToolResult("team_spawn", result, options, theme, context, getMarkdownTheme(), sessionTeammateRoster),
-	};
-	// team_spawn's schema names the session's models, so it registers at session_start. On /reload, /resume and /fork, Pi redraws earlier rows before that, and each row keeps the renderers it was built with.
-	pi.registerToolRenderer((toolName, next) => next() ?? (toolName === "team_spawn" ? spawnRenderers : undefined));
-
 	pi.on("session_start", (_event, context) => {
-		useModelNames(context.modelRegistry);
 		const scopedModels = (context as typeof context & { scopedModels?: ReadonlyArray<{ model: ModelReference }> }).scopedModels ?? [];
 		const modelGuidance = formatScopedModelGuidance(scopedModels.map(({ model }) => model));
 		registerSharedTool(
@@ -1999,7 +1989,7 @@ export default function (pi: ExtensionAPI) {
 				name: "team_spawn",
 				label: "Team Spawn",
 				description: "Spawn a versatile team of agents. It can also be used as a regular background agent spawn in a one-person team. You are automatically part of the team as main. Do not include yourself in teammates. Use `team_resume` to continue an existing team, or `team_add_teammates` to grow one.",
-				...spawnRenderers,
+				...teamRowRenderers("team_spawn", sessionTeammateRoster),
 				parameters: Type.Object({
 					teamName: Type.String({ description: "Name for the new team" }),
 					commonPrompt: Type.String({ description: "Shared instructions for all teammates, delivered in the custom startup briefing" }),

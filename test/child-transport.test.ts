@@ -852,6 +852,7 @@ async function startChildRuntimeForTest(failingLifecycleEvents: number, lifeline
 	const api = {
 		on: (event: string, handler: ChildHandler) => handlers.set(event, handler),
 		registerMessageRenderer: () => undefined,
+		registerToolRenderer: () => undefined,
 		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: () => undefined,
 		getActiveTools: () => [...childToolNames],
@@ -897,6 +898,7 @@ describe("unified child runtime", () => {
 		const api = {
 			on: (event: string, handler: ChildHandler) => handlers.set(event, handler),
 			registerMessageRenderer: () => undefined,
+			registerToolRenderer: () => undefined,
 			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: { name: string }) => registeredTools.push(tool.name),
 			getActiveTools: () => [...activeTools],
