@@ -21,7 +21,7 @@ const humanToolsLine = "Do not use tools meant for interaction with a human.";
 function registeredToolNames(environment: Record<string, string>): string[] {
 	const names: string[] = [];
 	const api = {
-		on: () => undefined, registerCommand: () => undefined, registerMessageRenderer: () => undefined,
+		on: () => undefined, registerCommand: () => undefined, registerMessageRenderer: () => undefined, registerToolRenderer: () => undefined,
 		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: (tool: { name: string }) => names.push(tool.name),
 	} as unknown as ExtensionAPI;

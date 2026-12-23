@@ -557,6 +557,26 @@ describe("teamListLines", () => {
 		expect(lines[3]).toContain("〒 team manager");
 	});
 
+	test("a collapsed row names each teammate's model when that row has room for all of them (issue 100)", () => {
+		const updatedAt = new Date(Date.now() - 12 * 60_000).toISOString();
+		const member = (name: string, contextPercent: number, live = true) => ({ name, live, active: false, model: "openai-codex/gpt-6-luna", thinking: "low", contextPercent });
+		const details = { teams: [
+			{ teamName: "pair", state: "active", updatedAt, teammates: [member("scout", 23), member("reviewer", 72, false)] },
+			{ teamName: "crowd", state: "active", updatedAt, teammates: ["one", "two", "three", "four"].map((name) => member(name, 10)) },
+		] };
+		const draw = (width: number, theme = identityTheme): string[] => renderTeamToolResult("team_list", { details }, { expanded: false }, theme, { args: {} }).render(width);
+		const [, pair, crowd] = draw(90).map(stripAnsi);
+		expect(pair).toMatch(/^  ├─ pair   active  scout gpt-6-luna ▂23% · reviewer gpt-6-luna ▆72% {2,}updated 12m ago$/);
+		expect(crowd).toMatch(/^  └─ crowd  active  one ▁10% · two ▁10% · three ▁10% · four ▁10% {2,}updated 12m ago$/);
+
+		// The rows keep one column free at the right margin.
+		const narrowest = pair!.replace(/ {2,}updated/, "  updated").length + 1;
+		expect(stripAnsi(draw(narrowest)[1]!)).toContain("scout gpt-6-luna");
+		expect(stripAnsi(draw(narrowest - 1)[1]!)).toContain("scout ▂23% · reviewer ▆72%");
+
+		expect(draw(400, taggingTheme)[1]).toContain("«muted:gpt-6-luna»");
+	});
+
 	test("counts unreadable manifests in the header", () => {
 		expect(teamListLines(taggingTheme, [], [], false, 2).map(teamLineText)[0]).toContain("«warning:2 unreadable»");
 	});

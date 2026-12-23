@@ -24,7 +24,7 @@ function startMain() {
 	const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-list-"));
 	const tools = new Map<string, RegisteredTool>();
 	teamExtension({
-		on: () => undefined, registerCommand: () => undefined, registerMessageRenderer: () => undefined, sendMessage: () => undefined,
+		on: () => undefined, registerCommand: () => undefined, registerMessageRenderer: () => undefined, registerToolRenderer: () => undefined, sendMessage: () => undefined,
 		events: { on: () => () => undefined, emit: () => undefined },
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 	} as unknown as ExtensionAPI);

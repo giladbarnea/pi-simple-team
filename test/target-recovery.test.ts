@@ -192,7 +192,7 @@ async function managingTeammateSendError(directory: string, sessionId: string, t
 	const restoreEnvironment = useEnvironment(environment);
 	try {
 		teamExtension({
-			on: () => undefined, registerCommand: () => undefined, registerMessageRenderer: () => undefined,
+			on: () => undefined, registerCommand: () => undefined, registerMessageRenderer: () => undefined, registerToolRenderer: () => undefined,
 			events: { on: () => () => undefined, emit: () => undefined },
 			registerTool: (tool: SendTool & { name: string }) => tools.set(tool.name, tool),
 		} as unknown as ExtensionAPI);

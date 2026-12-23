@@ -72,8 +72,11 @@ type MarkdownTeamLine = { prefix: string; markdown: string; markdownTheme: Markd
 /** A teammate's fact row. Its table shrinks it to fit the width, in collapsed and expanded views alike. */
 type FactTeamLine = { prefix: string; row: FactRow; table: FactTable };
 
-/** A row with a right-aligned part. With `rightFrom`, the right part shows only at that width or wider, so it never clips the left part. */
-type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string };
+/**
+ * A row with a right-aligned part. With `rightFrom`, the right part shows only at that width or wider, so it never clips the left part.
+ * With `roomyLeft`, a longer left part takes the place of `left` at widths where it fits whole, with a gap before the right part.
+ */
+type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string; roomyLeft?: string };
 type StatusPreview = (text: string, width: number) => string;
 
 /** A note that wraps under its prefix even in the collapsed view, because clipping would cut off its meaning. */
@@ -110,7 +113,8 @@ function rightAlignedLine(line: RightAlignedTeamLine, width: number, preview?: S
 	const rightText = truncateToWidth(line.right, width, glyphs().ellipsis);
 	const leftWidth = Math.max(0, width - visibleLength(rightText));
 	const prefix = line.leftPrefix ?? "";
-	const left = preview && line.leftPrefix !== undefined ? preview(line.left, leftWidth - visibleLength(prefix)) : line.left;
+	const source = line.roomyLeft !== undefined && visibleLength(line.roomyLeft) + 2 <= leftWidth ? line.roomyLeft : line.left;
+	const left = preview && line.leftPrefix !== undefined ? preview(source, leftWidth - visibleLength(prefix)) : source;
 	return `${truncateToWidth(`${prefix}${left}`, leftWidth, glyphs().ellipsis, true)}${rightText}`;
 }
 
@@ -369,10 +373,10 @@ export interface TeamListTeamView {
 	expiresAt?: string;
 }
 
-function teamListMemberName(theme: ThemeLike, teamView: TeamListTeamView, member: TeamListMemberView, roster: string[]): string {
+function teamListMemberName(theme: ThemeLike, teamView: TeamListTeamView, member: TeamListMemberView, roster: string[], withModel: boolean): string {
 	const hued = theme.fg(actorHueToken(member.name, roster), member.name);
 	const name = teamView.state === "active" && !member.live ? `${DIM_SGR_OPEN}${hued}${DIM_SGR_CLOSE}` : hued;
-	return [name, inlineFact(theme, "context", member), inlineFact(theme, "manager", member)].filter((part) => part.length > 0).join(" ");
+	return [name, withModel ? inlineFact(theme, "model", member, "short") : "", inlineFact(theme, "context", member), inlineFact(theme, "manager", member)].filter((part) => part.length > 0).join(" ");
 }
 
 function teamListTimestamp(teamView: TeamListTeamView): string {
@@ -380,7 +384,7 @@ function teamListTimestamp(teamView: TeamListTeamView): string {
 	return `updated ${relativeTime(Date.parse(teamView.updatedAt), Date.now())}`;
 }
 
-/** Collapsed, each team lists its teammate names inline. Expanded, each teammate gets its own fact row. */
+/** Collapsed, each team lists its teammates inline, with their models when that team's row has room for all of them. Expanded, each teammate gets its own fact row. */
 export function teamListLines(theme: ThemeLike, teamViews: TeamListTeamView[], roster: string[] = [], expanded = false, unreadableCount = 0): TeamLine[] {
 	const activeCount = teamViews.filter((teamView) => teamView.state === "active").length;
 	const stats = [theme.fg("muted", plural(teamViews.length, "team"))];
@@ -392,11 +396,13 @@ export function teamListLines(theme: ThemeLike, teamViews: TeamListTeamView[], r
 	const stateWidth = Math.max(...teamViews.map((teamView) => teamView.state.length));
 	const rows: TeamLine[] = teamViews.flatMap((teamView, index) => {
 		const branch = index === teamViews.length - 1 ? "└" : "├";
-		const rosterText = expanded ? "" : teamView.members.map((member) => teamListMemberName(theme, teamView, member, roster)).join(theme.fg("muted", glyphs().dot));
 		const staleLease = teamView.leaseState === "stale" ? `${dimDot(theme)}${theme.fg("error", "stale lease")}` : "";
-		const left = `${treeConnector(theme, branch)}${theme.fg("accent", padVisible(teamView.name, nameWidth))}  ${theme.fg(statusWordToken(teamView.state), padVisible(teamView.state, stateWidth))}  ${rosterText}${staleLease}`;
+		const left = (withModels: boolean): string => {
+			const rosterText = expanded ? "" : teamView.members.map((member) => teamListMemberName(theme, teamView, member, roster, withModels)).join(theme.fg("muted", glyphs().dot));
+			return `${treeConnector(theme, branch)}${theme.fg("accent", padVisible(teamView.name, nameWidth))}  ${theme.fg(statusWordToken(teamView.state), padVisible(teamView.state, stateWidth))}  ${rosterText}${staleLease}`;
+		};
 		const memberRows = expanded ? teammateTree(theme, teamView.members, roster, undefined, treeStem(theme, branch)) : [];
-		return [{ left, right: theme.fg("dim", teamListTimestamp(teamView)) }, ...memberRows];
+		return [{ left: left(false), right: theme.fg("dim", teamListTimestamp(teamView)), ...(expanded ? {} : { roomyLeft: left(true) }) }, ...memberRows];
 	});
 	return [header, ...rows];
 }

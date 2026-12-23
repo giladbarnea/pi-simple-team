@@ -9,7 +9,7 @@
 [![Pi extension](https://shieldcn.dev/badge/pi-extension.svg?variant=outline)](https://github.com/earendil-works/pi)
 [![npm version](https://shieldcn.dev/npm/%40giladbarnea%2Fpi-simple-team.svg?variant=outline)](https://www.npmjs.com/package/@giladbarnea/pi-simple-team)
 [![test status](https://shieldcn.dev/github/ci/giladbarnea/pi-simple-team.svg?workflow=test.yml&branch=main&variant=outline)](https://github.com/giladbarnea/pi-simple-team/actions/workflows/test.yml)
-[![Pi 1.7 and 1.8](https://shieldcn.dev/badge/Pi-1.7_%7C_1.8.svg?variant=outline)](https://github.com/earendil-works/pi)
+[![Pi 1.10 and 1.11](https://shieldcn.dev/badge/Pi-1.10_%7C_1.11.svg?variant=outline)](https://github.com/earendil-works/pi)
 [![license](https://shieldcn.dev/github/license/giladbarnea/pi-simple-team.svg?variant=outline)](https://github.com/giladbarnea/pi-simple-team/blob/main/LICENSE)
 [![TypeScript](https://shieldcn.dev/badge/typescript.svg?logo=typescript&variant=outline)](https://www.typescriptlang.org/)
 [![tested with Bun](https://shieldcn.dev/badge/tested_with-Bun.svg?logo=bun&variant=outline)](https://bun.sh/)
@@ -42,7 +42,7 @@ Not scheduling a meeting.
 pi install npm:@giladbarnea/pi-simple-team
 ```
 
-Pi 1.7 & 1.8. Communication skills from [`soft-skills`](https://www.npmjs.com/package/soft-skills) and the wake tools from [Pi Wake](https://github.com/giladbarnea/pi-wake) come included.
+Pi 1.10 & 1.11. Communication skills from [`soft-skills`](https://www.npmjs.com/package/soft-skills) and the wake tools from [Pi Wake](https://github.com/giladbarnea/pi-wake) come included.
 
 ## Using `pi-simple-team`
 
