@@ -89,7 +89,7 @@ Teammate→main messages no longer go through `pi.sendUserMessage` (which disgui
 
 Main's reattach notice (`customType: "pi-simple-team-reattached"`) renders as one header, `● Team Reattached · <team> <teammates> · N was working · ctrl+o to read`, with each teammate in its roster hue and the full notice quoted under Ctrl+O. The renderer reads the notice's own text, so older notices draw the same, and any other text falls back to Pi's default box. A failed reattachment draws in the error look: a red bullet, the failure's first line in red when collapsed, and its paragraphs in red in the quoted text.
 
-In fullscreen Pi, a left click on a team message or a reattach notice toggles that one message, as Pi's tool rows do. Pi gives custom messages no click handling yet, so `clickToggledTeamMessages` wraps the renderer in a `MouseRegion`. A message shows expanded when Ctrl+O has expanded everything or the message was clicked. A Ctrl+O change clears every clicked flag, so Ctrl+O stays the master switch.
+In fullscreen Pi, a left click on a team message or a reattach notice toggles that one message, as Pi's tool rows do. Pi leaves a custom message's clicks to the component its renderer returns (earendil-works/pi#10524), so `clickToggledTeamMessages` wraps the renderer in a `MouseRegion`. A message shows expanded when Ctrl+O has expanded everything or the message was clicked. A Ctrl+O change clears every clicked flag, so Ctrl+O stays the master switch.
 
 Renderers only shape the TUI. Most tools return JSON text to the LLM; `team_log` returns a formatted text page with structured details. `test/render.test.ts` covers the builders.
 

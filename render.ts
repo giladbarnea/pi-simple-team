@@ -1155,7 +1155,7 @@ export function renderReattachedMessage(message: { content?: unknown }, options:
  * Shown = Ctrl+O's global `expanded` OR the message's clicked flag. Pi tells a renderer of a Ctrl+O change only by
  * rendering again with the new `expanded`, so the first render that sees a change clears every clicked flag.
  */
-// Remove when Pi ships click-toggle for custom messages: remotes-automation desks/2026-12-05-simple-team-81/PI-ISSUE-DRAFT.md
+// This stays: Pi leaves a custom message's clicks to the component its renderer returns (earendil-works/pi#10524).
 export function clickToggledTeamMessages<Message, Options extends { expanded: boolean }, Theme>(
 	render: (message: Message, options: Options, theme: Theme) => Component | undefined,
 	messageKey: (message: Message) => string,
