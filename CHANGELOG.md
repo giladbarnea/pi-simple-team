@@ -5,7 +5,7 @@
 ## Unreleased
 
 - Teams of other projects: pass `projectDirectory` to `team_list` and `team_resume`. Teammates keep working in their own project.
-- A teammate can join another team and keep its conversation: pass its session ID or file as `session` in `team_spawn` or `team_add_teammates`. Its old team must be stopped. This also works for a teammate you removed, one whose team expired, and a conversation from another project.
+- A teammate can join another team and keep its conversation: pass its session ID or file as `session` in `team_spawn` or `team_add_teammates`, once its old team is stopped. Removed teammates, teammates of expired teams and conversations of other projects can join too.
 - Fixed: when main restarts, a teammate that manages teams of its own now gets those teams back too, and is told which teammates were working.
 - Fixed: Team List no longer calls teammates live after the Pi that ran their team has ended.
 
