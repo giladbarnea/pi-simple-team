@@ -135,6 +135,8 @@ interface TeamState {
 	log: TeamLogEntry[];
 	nextLogSequence: number;
 	stopping?: boolean;
+	/** Who was running when this session began to shut down, for its next start to reattach. */
+	interrupted?: TeamManifest["interrupted"];
 	removal?: Promise<void>;
 }
 
@@ -753,7 +755,7 @@ function createTeammateState(teammateSpec: Teammate, attachment?: ReturnType<typ
 	};
 }
 
-function childEnvironmentOverrides(team: TeamState, teammate: TeammateState, participants: string[]): Record<string, string> {
+function childEnvironmentOverrides(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions): Record<string, string> {
 	return {
 		PI_SIMPLE_TEAM_CHILD: "1",
 		PI_SIMPLE_TEAM_RUNTIME_PATH: teamLiteExtensionPath,
@@ -765,6 +767,7 @@ function childEnvironmentOverrides(team: TeamState, teammate: TeammateState, par
 		PI_SIMPLE_TEAM_PROCESS: teammate.processRecord!.id,
 		PI_SIMPLE_TEAM_PARTICIPANTS: JSON.stringify(participants),
 		PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS: teammate.canManageOwnTeams ? "1" : "0",
+		PI_SIMPLE_TEAM_REATTACHED: options.reattached ? "1" : "0",
 		...(team.parentSession ? { PI_SIMPLE_TEAM_PARENT_SESSION_ID: team.parentSession.id } : {}),
 		...(team.parentSession?.file ? { PI_SIMPLE_TEAM_PARENT_SESSION_FILE: team.parentSession.file } : {}),
 	};
@@ -791,6 +794,8 @@ interface ChildStartOptions {
 	sessionFile?: string;
 	restoreSettings?: boolean;
 	restartEmpty?: boolean;
+	/** Main's own restart starts the teammate again, so a managing teammate reattaches its teams as main does. */
+	reattached?: boolean;
 	signal?: AbortSignal;
 	/** New settings, recorded once the previous process has ended and before the next one starts. */
 	settings?: TeammateUpdate;
@@ -855,7 +860,7 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 	const proc = childProcess.spawn(executable, [...piArguments, ...args, ...extraArguments], {
 		cwd: team.projectDirectory ?? process.cwd(),
 		stdio: ["pipe", "ignore", "pipe"],
-		env: { ...process.env, ...childEnvironmentOverrides(team, teammate, participants) },
+		env: { ...process.env, ...childEnvironmentOverrides(team, teammate, participants, options) },
 	});
 	const record = teammate.processRecord!;
 	const rejectReady = teammate.rejectReady;
@@ -1089,7 +1094,7 @@ async function attachHerdrTeammate(
 	options: ChildStartOptions,
 	extraArguments: string[],
 ): Promise<void> {
-	const environment = childEnvironmentOverrides(team, teammate, participants);
+	const environment = childEnvironmentOverrides(team, teammate, participants, options);
 	const args = ["pane", "split", "--pane", herdrParentPaneId, "--direction", "right", "--no-focus", "--cwd", team.projectDirectory ?? process.cwd()];
 	for (const [name, value] of Object.entries(environment)) {
 		if (value !== undefined) args.push("--env", `${name}=${value}`);
@@ -1248,8 +1253,9 @@ function createTeamManifest(team: TeamState): TeamManifest {
 	};
 }
 
+/** While the session shuts down, a team's file keeps who was running until shutdownTeam writes the outcome, in case this process is killed before that. */
 function persistActiveTeamManifest(team: TeamState, removed?: ReadonlySet<string>): void {
-	if (!team.manifest || !teams.has(team.id ?? team.name)) return;
+	if (!team.manifest || team.interrupted || !teams.has(team.id ?? team.name)) return;
 	const manifest: TeamManifest = {
 		...team.manifest,
 		members: registeredManifestMembers(team).filter(({ name }) => !removed?.has(name)),
@@ -1307,10 +1313,10 @@ async function stopRpcTeammate(teammate: TeammateState, exitTimeoutMilliseconds?
 }
 
 /** The teammates main's own stop interrupts, read before it stops them; undefined when none is running or the team has no saved record to keep them in. */
-function interruptedTeammates(team: TeamState): TeamManifest["interrupted"] {
+function interruptedTeammates(team: TeamState, byTeammate: boolean): TeamManifest["interrupted"] {
 	const running = [...team.members.values()].filter((teammate) => teammate.alive && teammate.sessionId);
 	if (running.length === 0 || !team.lease) return undefined;
-	return { mainSessionId: team.lease.mainSessionId, teammates: running.map((teammate) => teammate.name), working: running.filter((teammate) => teammateSummary(teammate).active).map((teammate) => teammate.name) };
+	return { ...(byTeammate ? { byTeammate } : {}), mainSessionId: team.lease.mainSessionId, teammates: running.map((teammate) => teammate.name), working: running.filter((teammate) => teammateSummary(teammate).active).map((teammate) => teammate.name) };
 }
 
 async function shutdownTeam(team: TeamState, interrupted?: TeamManifest["interrupted"], discardNewAttachment = false): Promise<string[]> {
@@ -1823,6 +1829,17 @@ function piCommand(entry: string, runtime: string, packageDirectory: string): st
 export default function (pi: ExtensionAPI) {
 	if (isInertTeamCopy(teamLiteExtensionPath)) return;
 	const childRuntimeConfig = readChildRuntimeConfig();
+	const owner = Symbol("pi-simple-team-owner");
+	// Registered before the shutdown handlers that wait: a closed terminal stops this process and its teammates together, and their ends must not count as earlier ones.
+	pi.on("session_shutdown", (event) => {
+		// A quit or reload keeps the running teammates for the next start. Switching to another session releases them.
+		const keepsTeams = event.reason === "quit" || event.reason === "reload";
+		for (const team of teams.values()) {
+			if (team.owner !== owner) continue;
+			team.interrupted = keepsTeams ? interruptedTeammates(team, childRuntimeConfig !== undefined) : undefined;
+			team.stopping = true;
+		}
+	});
 	if (childRuntimeConfig) {
 		registerChildTools(pi, childRuntimeConfig);
 		if (!childRuntimeConfig.canManageOwnTeams) {
@@ -1832,7 +1849,6 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	const parentPiCommand = piCommand(process.argv[1], process.execPath, getPackageDir());
-	const owner = Symbol("pi-simple-team-owner");
 	const sessionTeammateRoster = childRuntimeConfig?.participants ?? [];
 	let editorRows: EditorRows | undefined;
 	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner).map((worker) => ({ ...worker, hue: actorHueToken(worker.name, sessionTeammateRoster) })));
@@ -1886,14 +1902,11 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("session_shutdown", async (event) => {
+	pi.on("session_shutdown", async () => {
 		editorRows?.stop();
 		editorRows = undefined;
 		const ownedTeams = [...teams.values()].filter((team) => team.owner === owner);
-		for (const team of ownedTeams) team.stopping = true;
-		// Main's quit or reload keeps its running teammates for its next start. Switching to another session releases them.
-		const keepsTeams = !childRuntimeConfig && (event.reason === "quit" || event.reason === "reload");
-		for (const team of ownedTeams) await shutdownTeam(team, keepsTeams ? interruptedTeammates(team) : undefined);
+		for (const team of ownedTeams) await shutdownTeam(team, team.interrupted);
 		closeCallbackServerIfUnused();
 	});
 
@@ -1936,11 +1949,13 @@ export default function (pi: ExtensionAPI) {
 			const participantNames = [...team.members.keys()];
 			sessionTeammateRoster.push(...participantNames.filter((name) => !sessionTeammateRoster.includes(name)));
 			const emptyRestarts: TeammateState[] = [];
+			// A managing teammate can get a message, and call team_resume, before its teams are back.
+			for (const name of interrupted.teammates) team.members.get(name)!.lifecycleStart = "resume";
 			for (const name of interrupted.teammates) {
 				const teammate = team.members.get(name)!;
 				const sessionFile = sessionFileForResume(teammate);
 				prepareTeammateStart(teammate, teammate.transport);
-				await startTeammate(team, teammate, participantNames, herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined });
+				await startTeammate(team, teammate, participantNames, herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined, reattached: true });
 				if (!sessionFile) emptyRestarts.push(teammate);
 				team.statuses.set(name, status("idle", interrupted.working.includes(name) ? "Reattached; was working when main stopped" : "Reattached"));
 			}
@@ -1953,21 +1968,32 @@ export default function (pi: ExtensionAPI) {
 			if (team) await shutdownTeam(team);
 			return { ...reattachment, error: error instanceof Error ? error.message : String(error) };
 		} finally {
+			for (const teammate of team?.members.values() ?? []) teammate.lifecycleStart = undefined;
 			if (lease && !team) releaseTeamLease(lease);
 			closeCallbackServerIfUnused();
 		}
 	}
 
 	// A main session that starts again reattaches the teammates its quit, reload or crash cut off. A crash leaves the team active under a dead lease.
+	// A managing teammate does the same when main's restart brought it back. Any other start of it leaves its teams stopped, for good.
 	pi.on("session_start", async (event, context) => {
 		const mainSessionId = context.sessionManager?.getSessionId?.();
 		const projectDirectory = context.sessionManager?.getCwd?.() ?? context.cwd;
-		if (childRuntimeConfig || (event.reason !== "startup" && event.reason !== "reload") || !mainSessionId || !projectDirectory) return;
+		if ((event.reason !== "startup" && event.reason !== "reload") || !mainSessionId || !projectDirectory) return;
+		const reattaches = !childRuntimeConfig || (childRuntimeConfig.reattached && event.reason === "startup");
 		const reattachments: Reattachment[] = [];
 		for (const manifest of listTeamManifests(projectDirectory).manifests) {
 			const lease = manifest.state === "active" ? readTeamLeaseState(manifest.id) : undefined;
 			const crashed = lease?.state === "stale" && lease.mainSessionId === mainSessionId;
-			if (!crashed && manifest.interrupted?.mainSessionId !== mainSessionId) continue;
+			const saved = manifest.interrupted?.mainSessionId === mainSessionId && Boolean(manifest.interrupted.byTeammate) === Boolean(childRuntimeConfig);
+			if (!crashed && !saved) continue;
+			if (!reattaches) {
+				// Claiming a crashed team's dead lease marks it dormant.
+				const claimed = claimTeamLease(manifest.id, mainSessionId);
+				writeTeamManifest({ ...readTeamManifest(manifest.id), interrupted: undefined });
+				releaseTeamLease(claimed);
+				continue;
+			}
 			const pending = pendingImportError(manifest);
 			if (pending) {
 				reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes: [], error: pending });
@@ -1976,12 +2002,14 @@ export default function (pi: ExtensionAPI) {
 			const { interrupted, inPanes } = reattachmentPlan(manifest, mainSessionId, crashed);
 			if (interrupted?.teammates.length) {
 				const result = await reattachTeam(manifest, interrupted.teammates, inPanes, mainSession(context)!);
-				if (result) reattachments.push(result);
+				// A managing teammate may have resumed this team itself while an earlier one was coming back.
+				if (result && !(result.error && teams.has(manifest.id))) reattachments.push(result);
 				continue;
 			}
 			if (inPanes.length > 0) reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes });
 		}
-		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, { deliverAs: "nextTurn" });
+		// A managing teammate may already be working on a message from main, so its notice joins that run.
+		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, childRuntimeConfig ? { triggerTurn: false } : { deliverAs: "nextTurn" });
 	});
 
 	pi.on("session_start", (_event, context) => {

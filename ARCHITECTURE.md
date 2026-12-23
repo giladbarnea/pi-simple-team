@@ -180,6 +180,10 @@ The capability is part of the durable member attachment and returns on resume.
 
 When a parent stops an overseeing RPC teammate, it waits for that process to exit without a force-kill deadline. Process exit confirms that the teammate's `session_shutdown` handler stopped descendant teams and released their leases.
 
+Main's restart brings a managing teammate's teams back too, by the same code and with the same notice. When the teammate's Pi quits or reloads, it always saves who was running, because it cannot tell who stopped it. The list is marked as a teammate's. Main starts a reattached teammate with `PI_SIMPLE_TEAM_REATTACHED=1`, and only then does the teammate reattach the teams of a marked list. Any other start as a teammate, such as `team_resume` or a reload, leaves them stopped and drops the list. Opening the teammate's conversation outside its team, such as with `pi --session`, starts nobody and leaves the list for main's restart.
+
+Closing a Herdr pane signals the managing teammate and its background teammates at the same moment, and kills what still runs half a second later. So the list is taken before any other shutdown work, and from then on the manifest is written only with the outcome. A managing teammate that is killed first leaves an active manifest under a dead lease, which its next start treats as a crash.
+
 ## Runtime communication remains parent coordinated
 
 The parent extension runtime owns live team state, status maps, delivery queues, and the process-local event log.

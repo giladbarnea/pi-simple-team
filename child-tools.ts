@@ -39,6 +39,8 @@ export interface ChildRuntimeConfig {
 	processId?: string;
 	participants: string[];
 	canManageOwnTeams: boolean;
+	/** Main's own restart started this process, not a spawn, a resume or a reload of the teammate. */
+	reattached?: boolean;
 	/** The main session that started this teammate. A simulated teammate without one records no breadcrumb. */
 	parentSessionId?: string;
 	parentSessionFile?: string;
@@ -71,6 +73,7 @@ function readRequiredChildRuntimeConfig(): ChildRuntimeConfig {
 		processId: process.env.PI_SIMPLE_TEAM_PROCESS,
 		participants: readParticipants(),
 		canManageOwnTeams: process.env.PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS === "1",
+		reattached: process.env.PI_SIMPLE_TEAM_REATTACHED === "1",
 		parentSessionId: process.env.PI_SIMPLE_TEAM_PARENT_SESSION_ID,
 		parentSessionFile: process.env.PI_SIMPLE_TEAM_PARENT_SESSION_FILE,
 	};

@@ -26,8 +26,11 @@ export interface TeamManifest {
 	updatedAt: string;
 	shutdownAt?: string;
 	expiresAt?: string;
-	/** The main session that was running this team when its quit or reload stopped it, and the teammates then running and working. That main's next start reattaches them. */
-	interrupted?: { mainSessionId: string; teammates: string[]; working: string[] };
+	/**
+	 * The main session that was running this team when its quit or reload stopped it, and the teammates then running and working. That main's next start reattaches them.
+	 * With `byTeammate`, that session ran as a managing teammate, and only main's restart of it reattaches them. Opening its conversation in any other way starts nobody.
+	 */
+	interrupted?: { mainSessionId: string; teammates: string[]; working: string[]; byTeammate?: boolean };
 }
 
 export interface TeamLease {
@@ -93,7 +96,7 @@ function isManifestMember(value: unknown): value is TeamManifestMember {
 
 function isInterruption(value: unknown): value is TeamManifest["interrupted"] {
 	const names = (list: unknown) => Array.isArray(list) && list.every((name) => typeof name === "string");
-	return typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).mainSessionId === "string" && names((value as Record<string, unknown>).teammates) && names((value as Record<string, unknown>).working);
+	return typeof value === "object" && value !== null && ["undefined", "boolean"].includes(typeof (value as Record<string, unknown>).byTeammate) && typeof (value as Record<string, unknown>).mainSessionId === "string" && names((value as Record<string, unknown>).teammates) && names((value as Record<string, unknown>).working);
 }
 
 function parseManifest(filePath: string): TeamManifest {
