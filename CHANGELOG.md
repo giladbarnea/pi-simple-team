@@ -1,3 +1,9 @@
 # Changelog
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
+
+## Unreleased
+
+- Fixed: in a teammate's session, Team rows copied from main and "Team Reattached" no longer show as raw text. The same goes for messages to main when you open that session on its own.
+- Fixed: a teammate that is sent a message while it reloads or updates now gets its restart notice first, and then the message.
+- Inside a Code Mode row, wake calls now have their usual look, with [Pretty Codemode](https://github.com/giladbarnea/pi-pretty-codemode). This comes from [Pi Wake](https://github.com/giladbarnea/pi-wake), which is included.
