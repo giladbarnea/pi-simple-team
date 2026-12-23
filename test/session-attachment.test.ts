@@ -15,9 +15,9 @@ type RegisteredTool = { name: string; parameters: object; execute: (id: string, 
 type Member = { name: string; teammateId: string; sessionFile: string; model: string; thinking: string; live: boolean; active: boolean; contextRestored?: boolean };
 type ModelRequest = { model: string; reasoning_effort?: string; messages: unknown[] };
 
-async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, directory: string) => Promise<void>): Promise<void> {
+async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, directory: string) => Promise<void>, herdr = false): Promise<void> {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-attachment-"));
-	const main = await startMain(directory);
+	const main = await startMain(directory, herdr);
 	try {
 		await run(main, directory);
 	} finally {
@@ -26,7 +26,7 @@ async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, direc
 	}
 }
 
-async function startMain(directory: string) {
+async function startMain(directory: string, herdr = false) {
 	const agentDirectory = path.join(directory, "agent");
 	const projectDirectory = path.join(directory, "workspace", "project");
 	fs.mkdirSync(agentDirectory);
@@ -47,8 +47,16 @@ async function startMain(directory: string) {
 	assert.ok(executable, "Run attachment tests with a pinned Pi on PATH.");
 	const launcher = path.join(directory, "pi-launcher");
 	const launches = path.join(directory, "pi-launches");
-	fs.writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$$" >> '${launches.replaceAll("'", "'\\''")}'\nexec '${executable.replaceAll("'", "'\\''")}' --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
-	const restore = useEnvironment({ PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" });
+	fs.writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$$" >> '${launches.replaceAll("'", "'\\''")}'\nif [ -n "$PI_TEST_PANE_PID_FILE" ]; then printf '%s' "$$" > "$PI_TEST_PANE_PID_FILE"; fi\nexec '${executable.replaceAll("'", "'\\''")}' --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
+	const commands = path.join(directory, "bin");
+	const paneState = path.join(directory, "panes");
+	for (const created of [commands, paneState]) fs.mkdirSync(created);
+	fs.copyFileSync(path.join(import.meta.dir, "pty-herdr.cjs"), path.join(commands, "herdr"));
+	fs.chmodSync(path.join(commands, "herdr"), 0o755);
+	const restore = useEnvironment({
+		PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1",
+		...(herdr ? { PATH: `${commands}${path.delimiter}${process.env.PATH}`, HERDR_TAB_ID: "test-tab", HERDR_PANE_ID: "main-pane", PI_TEST_PANE_STATE: paneState } : {}),
+	});
 	const tools = new Map<string, RegisteredTool>();
 	const handlers = new Map<string, Array<(event: JsonRecord, context: ExtensionContext) => Promise<void>>>();
 	const context = {
@@ -69,10 +77,10 @@ async function startMain(directory: string) {
 		for (const handler of handlers.get(event) ?? []) await handler(payload, context);
 	};
 	await emit("session_start", { reason: "startup" });
-	const execute = async (name: string, params: JsonRecord): Promise<ToolResult> => {
+	const execute = async (name: string, params: JsonRecord, signal = new AbortController().signal): Promise<ToolResult> => {
 		const tool = tools.get(name)!;
 		validateToolArguments(tool as Parameters<typeof validateToolArguments>[0], { type: "toolCall", id: name, name, arguments: params });
-		return tool.execute(name, params, new AbortController().signal, undefined, context);
+		return tool.execute(name, params, signal, undefined, context);
 	};
 	return {
 		projectDirectory, agentDirectory, requests, notices, tools, execute, emit,
@@ -398,9 +406,41 @@ attachmentTest("a teammate that cannot start in its new team stays in the old on
 		const [member] = await stoppedTeam(main, "original", ["mover"]);
 		const extension = path.join(directory, "fail.ts");
 		fs.writeFileSync(extension, "export default function () { process.exit(1); }");
-		await assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: member.teammateId, extensionPaths: [extension] }], "destination"), /moved exited/);
+		await assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: member.teammateId, model: "local/b", thinking: "low", extensionPaths: [extension] }], "destination"), /moved exited/);
 		const resumed = await main.execute("team_resume", { team: "original", startIdle: true });
-		assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, live }) => ({ name, teammateId, live })), [{ name: "mover", teammateId: member.teammateId, live: true }]);
+		assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, model, thinking, live }) => ({ name, teammateId, model, thinking, live })), [{ name: "mover", teammateId: member.teammateId, model: "local/a", thinking: "xhigh", live: true }], "It stays with the settings it had.");
+	});
+}, 20000);
+
+for (const operation of ["spawn", "add"] as const) attachmentTest.skipIf(process.platform !== "linux")(`${operation} cancelled while the second of two moves starts in its pane leaves each teammate resumable on one team`, async () => {
+	await withMain(async (main, directory) => {
+		const [ready, slow] = await stoppedTeam(main, "original", ["ready", "slow"]);
+		const started = path.join(directory, "slow-started");
+		const extension = path.join(directory, "slow.ts");
+		fs.writeFileSync(extension, `import fs from 'node:fs'; export default async function () { fs.writeFileSync(${JSON.stringify(started)}, ""); await new Promise(resolve => setTimeout(resolve, 60000)); }`);
+		if (operation === "add") await main.spawn([], "destination");
+		const teammates = [ready, slow].map(({ name, teammateId }) => ({ name, systemPrompt: "Wait.", session: teammateId, showOnHerdrPane: true, ...(name === "slow" ? { extensionPaths: [extension] } : {}) }));
+		const escape = new AbortController();
+		const move = operation === "spawn" ? main.execute("team_spawn", { teamName: "destination", commonPrompt: "Wait.", startIdle: true, teammates }, escape.signal) : main.execute("team_add_teammates", { team: "destination", startIdle: true, teammates }, escape.signal);
+		const cancelled = assert.rejects(move);
+		await main.waitFor(() => fs.existsSync(started));
+		escape.abort();
+		await cancelled;
+		for (const [team, name, teammateId] of [["original", "slow", slow.teammateId], ["destination", "ready", ready.teammateId]]) {
+			assert.deepEqual((await listedMembers(main, team)).map(({ name, live }) => ({ name, live })), [{ name, live: false }]);
+			const resumed = await main.execute("team_resume", { team, startIdle: true });
+			assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, live }) => ({ name, teammateId, live })), [{ name, teammateId, live: true }]);
+		}
+	}, true);
+}, 30000);
+
+attachmentTest("a move out of an expired team succeeds when another Pi deletes that team's file meanwhile", async () => {
+	await withMain(async (main, directory) => {
+		const [member] = await stoppedTeam(main, "original", ["mover"]);
+		const extension = path.join(directory, "expire.ts");
+		fs.writeFileSync(extension, `import fs from 'node:fs'; export default function () { fs.rmSync(${JSON.stringify(path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json"))}); }`);
+		const { details } = await main.spawn([{ name: "moved", systemPrompt: "Wait.", session: member.teammateId, extensionPaths: [extension] }], "destination");
+		assert.deepEqual((details.teammates as Member[]).map(({ teammateId, live }) => ({ teammateId, live })), [{ teammateId: member.teammateId, live: true }]);
 	});
 }, 20000);
 

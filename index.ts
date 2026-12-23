@@ -1171,6 +1171,8 @@ async function startTeammate(
 ): Promise<void> {
 	startOptions.signal?.throwIfAborted();
 	const { args } = checkedPiCliArgs(teammate, startOptions.settings?.piCliArgs ?? teammate.piCliArgs);
+	// Node reports a missing working directory as an event that would end main.
+	if (team.projectDirectory) fs.accessSync(team.projectDirectory, fs.constants.X_OK);
 	// A Pi session has no lock against a second writer, so a restart ends the previous process, or closes its pane, before it starts the next.
 	await stopRpcTeammate(teammate);
 	await closeHerdrPane(teammate);
@@ -1181,6 +1183,7 @@ async function startTeammate(
 		extensionPaths: [...teammate.extensionPaths], piCliArgs: [...teammate.piCliArgs],
 	} : undefined;
 	const reverse: SessionSettings = {};
+	const attached = startOptions.restoreSettings && sessionFile ? SessionManager.open(sessionFile).buildSessionContext() : undefined;
 	let record: ProcessRecord | undefined;
 	const previousRecord = teammate.processRecord;
 	// Invalidate callbacks immediately, even while the transport is still collecting diagnostics.
@@ -1197,6 +1200,12 @@ async function startTeammate(
 		const readStartupStderr = attachRpcTeammate(team, teammate, participants, startOptions, args, fenceStart);
 		await awaitChildRegistration(teammate, readStartupStderr, signal, fenceStart);
 	} catch (error) {
+		// A conversation that didn't join keeps the settings it had.
+		if (attached && !record?.registered) {
+			await stopRpcTeammate(teammate);
+			await closeHerdrPane(teammate);
+			applyTeammateSettings(teammate, { teammate: teammate.name, model: attached.model ? `${attached.model.provider}/${attached.model.modelId}` : undefined, thinking: attached.thinkingLevel as ThinkingLevel }, sessionFile);
+		}
 		if (!previous || record?.registered) throw error;
 		fenceStart!();
 		const failed = failedLiveRestart[liveUpdate!];
@@ -1343,14 +1352,14 @@ async function shutdownTeam(team: TeamState, interrupted?: TeamManifest["interru
 		await stopRpcTeammate(teammate);
 	}
 	for (const teammate of team.members.values()) {
-		if (!teammate.importPending || teammate.transport !== "rpc") continue;
+		if (!teammate.importPending) continue;
 		if (teammate.processRecord?.registered) {
 			teammate.importPending = undefined;
 			continue;
 		}
 		team.members.delete(teammate.name);
 	}
-	if (team.manifest && discardNewAttachment && registeredManifestMembers(team).length === 0 && [...team.members.values()].every((teammate) => teammate.transport === "rpc" || !teammate.processRecord)) {
+	if (team.manifest && discardNewAttachment && registeredManifestMembers(team).length === 0) {
 		discardTeamImportReservation(team.manifest.id);
 		team.manifest = undefined;
 	}
@@ -1665,7 +1674,7 @@ function teammateUpdateSchema() {
 	}, { additionalProperties: false });
 }
 
-/** Unknown startup remains reserved until child exit is known. @example pendingImportError({ members: [] } as TeamManifest) // undefined */
+/** A start that main didn't live to finish stays reserved, because its child may still run. @example pendingImportError({ members: [] } as TeamManifest) // undefined */
 function pendingImportError(manifest: TeamManifest, operation: "resumed" | "removed" = "resumed"): string | undefined {
 	const pending = manifest.members.filter((member) => member.importPending);
 	if (pending.length === 0) return undefined;
@@ -2399,15 +2408,15 @@ export default function (pi: ExtensionAPI) {
 					persistActiveTeamManifest(team);
 				} catch (error) {
 					for (const teammate of addedTeammates) {
-						if (teammate.transport === "herdr") await closeHerdrPane(teammate);
+						if (teammate.transport === "herdr") await closeHerdrPane(teammate).catch((closeError: Error) => appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "error", summary: preview(closeError.message) }));
 						else await stopRpcTeammate(teammate);
 					}
 					for (const teammate of addedTeammates) {
-						if (teammate.session && teammate.processRecord?.registered && teammate.transport === "rpc") {
+						if (teammate.session && teammate.processRecord?.registered) {
 							teammate.importPending = undefined;
+							changeWorking(team, teammate, () => { teammate.alive = false; });
 							continue;
 						}
-						if (teammate.importPending && teammate.transport === "herdr" && teammate.processRecord) continue;
 						team.members.delete(teammate.name);
 						team.statuses.delete(teammate.name);
 					}

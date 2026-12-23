@@ -262,7 +262,8 @@ export function removeStoppedTeammates(manifest: TeamManifest, teammateIds: Read
 /** Ends a move: teammates that joined the new team leave their stopped one, and the others stay there. */
 export function finishMoves(claims: readonly TeamLease[], joinedTeammateIds: ReadonlyArray<string | undefined>): void {
 	for (const claim of claims) {
-		removeStoppedTeammates(readTeamManifest(claim.teamId), joinedTeammateIds);
+		// Any Pi's start deletes the file of an expired team.
+		if (teamManifestExists(claim.teamId)) removeStoppedTeammates(readTeamManifest(claim.teamId), joinedTeammateIds);
 		releaseTeamLease(claim);
 	}
 }

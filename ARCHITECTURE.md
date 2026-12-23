@@ -109,7 +109,7 @@ Preflight reads JSONL without Pi’s writable loader, so a refusal cannot repair
 
 A teammate of a stopped team moves. The import claims the old team's lease as `team_resume` does, so a running team refuses with the same error, and holds it until the new team's start ends. A teammate that joined the new team then leaves the old manifest. One that could not start stays in the old team.
 
-A short registry mutex checks and reserves the whole import batch in the destination manifest before child launch. `importPending` remains until the new briefing is accepted. Known-stopped RPC attempts that never registered release their reservations. Already-registered imports keep their attachments after a later sibling fails and recover through `team_resume`, receiving their missing initial briefing before work. Uncertain startup remains reserved, does not expire and cannot resume or auto-reattach. Closing a Herdr pane is not proof that its process exited, so uncertain pane imports stay reserved. This is not a general writer lock: callers must stop source processes, including ordinary Pi sessions or surviving panes Simple Team cannot see.
+A short registry mutex checks and reserves the whole import batch in the destination manifest before child launch. `importPending` remains until the new briefing is accepted. When a start fails or is cancelled, main ends every new process, or closes its pane. An import that never registered then releases its reservation, and its conversation gets back the model and thinking level it had. Already-registered imports keep their attachments after a later sibling fails and recover through `team_resume`, receiving their missing initial briefing before work. If main itself dies during a start, the import stays reserved, does not expire and cannot resume or auto-reattach. Closing a Herdr pane is not proof that its process exited, the same risk that `team_resume` takes. This is not a general writer lock: callers must stop source processes, including ordinary Pi sessions or surviving panes Simple Team cannot see.
 
 ### `team_shutdown` makes the team dormant
 
@@ -123,7 +123,7 @@ Expiration never removes or changes a Pi session JSONL file.
 
 ### `team_resume` starts all or selected stopped members
 
-`team_resume` discovers the team through the selected project's registry entries. Its teammates start in the team's own project. Main's restart looks for its interrupted teams in every project. It resumes all stopped members unless the caller selects teammates by name or Pi session ID.
+`team_resume` discovers the team through the selected project's registry entries. Its teammates start in the team's own project. Main's restart looks for its interrupted teams in every project. A team whose project folder is gone starts nobody, and main is told. It resumes all stopped members unless the caller selects teammates by name or Pi session ID.
 
 Resume uses RPC by default. The caller must explicitly request Herdr panes.
 

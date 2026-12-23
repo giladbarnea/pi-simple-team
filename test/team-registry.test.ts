@@ -1746,6 +1746,29 @@ test("main resumes a team of another project, which runs there and comes back wh
 	});
 }, (7 + 1) * fakePiLaunchBudgetMilliseconds);
 
+test("main starts and says why when the project folder of a team it ran is gone, and still brings back its other team", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const origin = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		await origin.start();
+		await startDurableTeams(origin, root);
+		await origin.shutdown("new");
+		const elsewhere = path.join(root, "elsewhere");
+		fs.mkdirSync(elsewhere);
+		const successor = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		await successor.start();
+		await successor.execute("team_resume", { team: "durable", projectDirectory, startIdle: true });
+		await successor.execute("team_spawn", { teamName: "local", startIdle: true, commonPrompt: "Wait.", teammates: [{ name: "neighbour", systemPrompt: "Wait.", model: "fake/fake-model" }] });
+		await successor.shutdown("quit");
+		const gone = fs.realpathSync(projectDirectory);
+		fs.rmSync(projectDirectory, { recursive: true });
+
+		const restarted = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		hosts.push(restarted);
+		await restarted.start();
+		assert.deepEqual(restarted.mainMessages, [`${reattachedIntroduction}\nTeam "local" (team ID: successor-local): neighbour.\n\nCould not reattach team "durable" (team ID: main-restart-durable): ENOENT: no such file or directory, access '${gone}'. Inspect the blocking state before resuming.`]);
+	});
+}, (7 + 1) * fakePiLaunchBudgetMilliseconds);
+
 test("after main's process dies without shutting down, its next start reattaches the teammates that were running, except Herdr pane teammates", async () => {
 	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
 		const first = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
