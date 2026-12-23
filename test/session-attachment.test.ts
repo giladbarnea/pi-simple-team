@@ -419,7 +419,7 @@ attachmentTest("two overlapping ID/path imports reserve once before either child
 		const outcome = first.then((value) => ({ value }), (error: Error) => ({ error }));
 		try {
 			await main.waitFor(() => fs.existsSync(started));
-			await assert.rejects(main.spawn([{ name: "loser", systemPrompt: "Wait.", session: session.getSessionFile() }], "second"), /ordinary-race[\s\S]*(reserved|pending|listed)[\s\S]*attachment-main-first/i);
+			await assert.rejects(main.spawn([{ name: "loser", systemPrompt: "Wait.", session: session.getSessionFile() }], "second"), /ordinary-race[\s\S]*reserved \(import pending\) in team attachment-main-first,.*\. Use team_resume for registered teammates\.$/);
 			const worker = Bun.spawn([process.execPath, path.join(import.meta.dir, "session-attachment-worker.ts"), main.projectDirectory, session.getSessionFile()!, path.join(directory, "pi-launcher")], { env: process.env, stdout: "pipe", stderr: "pipe" });
 			const output = await new Response(worker.stdout).text();
 			const stderr = await new Response(worker.stderr).text();
