@@ -2,7 +2,7 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
-## Unreleased
+## 2.0.63
 
 - Fixed: an update of Simple Team no longer stops running `wake_when` checks. Checks that an earlier version started can still be stopped, also by this update. This comes from [Pi Wake](https://github.com/giladbarnea/pi-wake), which is included.
 
