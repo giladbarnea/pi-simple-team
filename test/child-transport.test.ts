@@ -987,8 +987,8 @@ describe("unified child runtime", () => {
 		const receiver = await startChildCallbackReceiver(0);
 		const handlers = new Map<string, ChildHandler>();
 		const registeredTools: string[] = [];
-		// Pi 1.3 gives a forked teammate main's recorded loadout, which never declared send_main_message.
-		let activeTools = ["read", "bash", "team_status", "team_send_message"];
+		// Pi 1.3 restores a transcript's recorded loadout, and the tools it turned off stay off.
+		let activeTools = ["read", "bash", "team_status"];
 		let registeredBeforeActivation: boolean | undefined;
 		const api = {
 			on: (event: string, handler: ChildHandler) => handlers.set(event, handler),
@@ -1027,7 +1027,7 @@ describe("unified child runtime", () => {
 			});
 			assert.deepEqual(
 				activeTools,
-				["read", "bash", "team_status", "team_send_message", "get_context_window_usage", "send_main_message"],
+				["read", "bash", "team_status", "get_context_window_usage", "team_send_message"],
 				"A teammate must keep its restored tools and gain every missing team tool.",
 			);
 			assert.equal(registeredBeforeActivation, false, "Team tools must be active before registration lets main start the teammate's work.");

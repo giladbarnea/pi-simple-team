@@ -11,7 +11,7 @@ test("Pi CLI options extract settings and leave ordered pass-through arguments",
 	});
 });
 
-const teammateTools = "get_context_window_usage,team_send_message,send_main_message,team_status";
+const teammateTools = "get_context_window_usage,team_send_message,team_status";
 const managerTools = "team_spawn,team_list,team_add_teammates,team_resume,team_update_teammates,team_log,team_shutdown";
 
 for (const canManageOwnTeams of [false, true]) {

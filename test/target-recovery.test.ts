@@ -157,6 +157,14 @@ describe("team_send_message unknown-target recovery", () => {
 		});
 	});
 
+	test("does not offer main to a main session, which would message itself", async () => {
+		await withMainSession(async (main) => {
+			const { toolResult } = await sendAsModel(main, ["main"]);
+			assert.equal(toolResult.isError, true);
+			assert.match(toolResult.text, /^Unknown target "main"\. Available choices: \[\]\./);
+		});
+	});
+
 	test("searches only this project's stored teams", async () => {
 		const otherProject = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-other-project-"));
 		try {

@@ -188,7 +188,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("nested Pi proc
 			await harness.execute("team_send_message", { targets: ["probe"], message: [
 				toolLine("bash", { command: harness.nestedPiCommand("NESTED_PROMPT") }),
 				toolLine("team_send_message", { targets: ["peer"], message: "PEER_PING" }),
-				toolLine("send_main_message", { message: "PROBE_STILL_ALIVE" }),
+				toolLine("team_send_message", { targets: ["main"], message: "PROBE_STILL_ALIVE" }),
 			].join("\n") });
 			await waitFor(async () => harness.mainMessages.some((message) => message.includes("PROBE_STILL_ALIVE")) && !(await harness.teammate("nested", "probe")).active, "the real teammate to finish after its nested Pi process exited");
 			await waitFor(() => harness.requests.some((request) => lastUserText(request).includes("PEER_PING")), "the peer to receive the teammate's message");
@@ -196,7 +196,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("nested Pi proc
 			const nested = harness.requests.find((request) => lastUserText(request) === "NESTED_PROMPT");
 			assert.ok(nested, "The fixture must actually run the nested Pi process.");
 			const nestedTools = (nested.tools ?? []).map((tool) => tool.function?.name);
-			assert.ok(nestedTools.includes("team_spawn") && !nestedTools.includes("send_main_message"), `A nested Pi process loads pi-simple-team as an ordinary main session, not as the teammate. Its tools: ${JSON.stringify(nestedTools)}`);
+			assert.ok(nestedTools.includes("team_spawn"), `A nested Pi process loads pi-simple-team as an ordinary main session, not as the teammate. Its tools: ${JSON.stringify(nestedTools)}`);
 
 			const afterNested = await harness.teammate("nested", "probe");
 			assert.deepEqual({ teammateId: afterNested.teammateId, sessionFile: afterNested.sessionFile, live: afterNested.live }, { teammateId: spawned.teammateId, sessionFile: spawned.sessionFile, live: true }, "The registry must keep the real teammate's identity and liveness.");
@@ -223,7 +223,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("nested Pi proc
 			await harness.execute("team_send_message", { targets: ["lead"], message: [
 				toolLine("bash", { command: harness.nestedPiCommand("LEAD_NESTED_PROMPT") }),
 				toolLine("team_spawn", { teamName: "sub", startIdle: true, commonPrompt: "Follow lead.", teammates: [{ name: "worker", model, thinking: "low", systemPrompt: "Act out each TOOL line." }] }),
-				toolLine("team_send_message", { targets: ["worker"], message: toolLine("send_main_message", { message: "WORKER_TO_LEAD" }) }),
+				toolLine("team_send_message", { targets: ["worker"], message: toolLine("team_send_message", { targets: ["main"], message: "WORKER_TO_LEAD" }) }),
 			].join("\n") });
 			await waitFor(() => harness.requests.some((request) => lastUserText(request).includes("[sub/worker] WORKER_TO_LEAD")), "the managing teammate to receive its own teammate's message");
 			assert.ok(harness.requests.some((request) => lastUserText(request) === "LEAD_NESTED_PROMPT"), "The fixture must actually run the nested Pi process.");

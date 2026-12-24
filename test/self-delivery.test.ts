@@ -100,6 +100,7 @@ function startHarness() {
 	};
 	loadAsBunStandalonePi(launcher, () => teamExtension(api));
 	return {
+		execute,
 		mainMessages,
 		versionProbe,
 		spawn: (teamName: string, teammates: TeammateDefinition[]): Promise<ToolResult> => execute("team_spawn", {
@@ -179,21 +180,71 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("a team message
 	test("a send that selects only the sender is refused without waking it, and its report to main still arrives", async () => {
 		const harness = startHarness();
 		try {
-			await harness.spawn("solo", [{ name: "only", systemPrompt: [toolLine("team_send_message", { targets: ["solo"], message: "SOLO_TEAM" }), toolLine("send_main_message", { message: "SOLO_TO_MAIN" })].join("\n") }]);
-			await harness.spawn("solo-lead", [{ name: "boss", canManageOwnTeams: true, systemPrompt: [toolLine("team_send_message", { targets: ["boss"], message: "BOSS_SELF" }), toolLine("send_main_message", { message: "BOSS_TO_MAIN" })].join("\n") }]);
+			await harness.spawn("solo", [{ name: "only", systemPrompt: [toolLine("team_send_message", { targets: ["solo"], message: "SOLO_TEAM" }), toolLine("team_send_message", { targets: ["main"], message: "SOLO_TO_MAIN" })].join("\n") }]);
+			await harness.spawn("solo-lead", [{ name: "boss", canManageOwnTeams: true, systemPrompt: [toolLine("team_send_message", { targets: ["boss"], message: "BOSS_SELF" }), toolLine("team_send_message", { targets: ["main"], message: "BOSS_TO_MAIN" })].join("\n") }]);
 			await waitFor(() => harness.mainMessages.some((message) => message.includes("SOLO_TO_MAIN")) && harness.mainMessages.some((message) => message.includes("BOSS_TO_MAIN")), "both reports to reach main");
 			await harness.quiet();
 			for (const [sender, team, marker] of [["only", "solo", "SOLO_TEAM"], ["boss", "solo-lead", "BOSS_SELF"]] as const) {
 				const sendResult = harness.toolResultsOf(sender)[0];
 				assert.ok(sendResult, `${sender}'s model must receive its team_send_message result first. Tool results: ${JSON.stringify(harness.toolResultsOf(sender))}`);
 				assert.doesNotMatch(sendResult, /"published": true/, `${sender}'s model must not be told a send to only itself was published. Got: ${sendResult}`);
-				assert.match(sendResult, /send_main_message/, `${sender}'s model must be pointed to send_main_message. Got: ${sendResult}`);
+				assert.match(sendResult, /Target main to message main\./, `${sender}'s model must be pointed to main. Got: ${sendResult}`);
 				assert.equal(countPrefixed(harness.inputsOf(sender), `[from ${sender} on team ${team}]\n${marker}`), 0, `${sender}'s model must never receive its own message.`);
 			}
 			assert.deepEqual(harness.mainMessages.filter((message) => message.includes("_TO_MAIN")).sort(), ["[solo-lead/boss] BOSS_TO_MAIN", "[solo/only] SOLO_TO_MAIN"], "Reports to main must arrive once each, unchanged.");
 			harness.assertPinnedRuntimes(["only", "boss"]);
 		} finally {
 			await harness.close();
+		}
+	}, 60_000);
+
+	test("team_send_message reaches main once, from an ordinary teammate and from a managing one that also names a peer", async () => {
+		const harness = startHarness();
+		try {
+			await harness.spawn("crew", [
+				{ name: "alpha", systemPrompt: toolLine("team_send_message", { targets: ["main"], message: "ALPHA_REPORT" }) },
+				{ name: "lead", canManageOwnTeams: true, systemPrompt: toolLine("team_send_message", { targets: ["main", "alpha"], message: "LEAD_TO_BOTH" }) },
+			]);
+			const fromLead = "[from lead on team crew]\nLEAD_TO_BOTH";
+			await waitFor(() => harness.mainMessages.length >= 2 && harness.inputsOf("alpha").some((input) => input.startsWith(fromLead)), "both reports to reach main and lead's message to reach alpha");
+			await harness.quiet();
+			assert.deepEqual([...harness.mainMessages].sort(), ["[crew/alpha] ALPHA_REPORT", "[crew/lead] LEAD_TO_BOTH"]);
+			assert.equal(countPrefixed(harness.inputsOf("alpha"), fromLead), 1, "The peer named beside main must receive the message exactly once.");
+			for (const sender of ["alpha", "lead"]) assert.match(harness.toolResultsOf(sender)[0]!, /"published": true/);
+			harness.assertPinnedRuntimes(["alpha", "lead"]);
+		} finally {
+			await harness.close();
+		}
+	}, 60_000);
+
+	test("while main adds teammates, a team-wide message still reaches the others and main once, from an ordinary and a managing teammate", async () => {
+		const harness = startHarness();
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-starting-"));
+		const gate = path.join(directory, "started");
+		const heldStart = path.join(directory, "held-start.ts");
+		fs.writeFileSync(heldStart, `import * as fs from "node:fs";\nexport default async function () { while (!fs.existsSync(${JSON.stringify(gate)})) await new Promise((resolve) => setTimeout(resolve, 20)); }\n`);
+		try {
+			await harness.spawn("crew", [{ name: "alpha", systemPrompt: "Wait." }, { name: "beta", systemPrompt: "Wait." }, { name: "lead", canManageOwnTeams: true, systemPrompt: "Wait." }]);
+			await harness.quiet();
+			const adding = harness.execute("team_add_teammates", { teammates: ["first", "second"].map((name) => ({ name, model: "local-self/probe", thinking: "low", systemPrompt: "Wait.", extensionPaths: [heldStart, harness.versionProbe] })) });
+			for (const sender of ["alpha", "lead"]) await harness.execute("team_send_message", { targets: [sender], message: toolLine("team_send_message", { targets: ["crew", "main"], message: `FROM_${sender}` }) });
+			await waitFor(() => ["alpha", "lead"].every((sender) => harness.toolResultsOf(sender).length > 0), "both senders to get their results");
+			for (const sender of ["alpha", "lead"]) assert.match(harness.toolResultsOf(sender)[0]!, /"published": true/);
+			await waitFor(() => ["alpha", "lead"].every((sender) => harness.inputsOf("beta").some((input) => input.startsWith(`[from ${sender} on team crew]\nFROM_${sender}`))), "beta to receive both messages");
+			fs.writeFileSync(gate, "");
+			await adding;
+			await harness.quiet();
+			for (const sender of ["alpha", "lead"]) {
+				assert.equal(countPrefixed(harness.inputsOf("beta"), `[from ${sender} on team crew]\nFROM_${sender}`), 1);
+				assert.equal(harness.mainMessages.filter((message) => message === `[crew/${sender}] FROM_${sender}`).length, 1);
+				const sends = (await harness.execute("team_log", { targets: ["crew"], kind: ["send"], limit: 100 })).details.entries as Array<{ details: { from: string; to: string; message: string } }>;
+				const recipients = sends.filter(({ details }) => details.from === sender && details.message === `FROM_${sender}`).map(({ details }) => details.to);
+				assert.deepEqual(recipients.sort(), ["alpha", "beta", "first", "lead", "second"].filter((name) => name !== sender), "The teammates that are still starting count as recipients, each one.");
+			}
+		} finally {
+			fs.writeFileSync(gate, "");
+			await harness.close();
+			fs.rmSync(directory, { recursive: true, force: true });
 		}
 	}, 60_000);
 

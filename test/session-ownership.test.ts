@@ -129,7 +129,6 @@ describe("recursive team oversight", () => {
 					"team_update_teammates",
 					"team_reload_teammates",
 					"team_log",
-					"send_main_message",
 					"team_send_message",
 					"team_status",
 				].sort(),
@@ -161,7 +160,6 @@ describe("recursive team oversight", () => {
 				[...host.tools.keys()].sort(),
 				[
 					"get_context_window_usage",
-					"send_main_message",
 					"team_send_message",
 					"team_status",
 					"schedule_wake",
@@ -241,6 +239,95 @@ describe("recursive team oversight", () => {
 			restoreEnvironment();
 			await host?.shutdown();
 			await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+		}
+	});
+
+	/** Loads a teammate whose main runs 2.0.64 or older: that main never offers main as a target and refuses it in team_send_message, but answers send_main_message. */
+	async function withOlderMain(canManageOwnTeams: boolean, run: (send: (params: JsonRecord) => Promise<JsonRecord>, calls: Array<[tool: string, args: JsonRecord]>) => Promise<void>): Promise<void> {
+		const calls: Array<[string, JsonRecord]> = [];
+		const status = { main: { word: "available", phrase: "Main agent", updated: "now" } };
+		const team = { teamName: "parent-team", teamId: "parent-team-id" };
+		const answers: Record<string, JsonRecord> = {
+			team_context: { ...team, teammates: [{ name: "lead", teammateId: "lead-id" }, { name: "peer", teammateId: "peer-id" }, { name: "gone", teammateId: "gone-id" }, { name: "starting" }] },
+			team_send_message: { published: true, teams: [{ ...team, status }], instruction: "Do not wait for replies. Teammates will message you back." },
+			send_main_message: { ...team, published: true, status, instruction: "Do not wait for a reply. Continue your work or set your status to explain what you need from main." },
+		};
+		const server = http.createServer((request, response) => {
+			void (async () => {
+				const chunks: Buffer[] = [];
+				for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+				const { tool, args } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { tool: string; args: { targets?: string[] } & JsonRecord };
+				if (tool !== "team_context") calls.push([tool, args]);
+				const refused = args.targets?.some((target) => !["parent-team-id", "lead-id", "peer-id", "starting"].includes(target));
+				response.writeHead(refused ? 500 : 200, { "content-type": "application/json" });
+				response.end(JSON.stringify(refused ? { error: "Unknown target" } : answers[tool]));
+			})();
+		});
+		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+		const restoreEnvironment = useEnvironment({
+			PI_SIMPLE_TEAM_CHILD: "1", PI_SIMPLE_TEAM_CALLBACK_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}/callback`, PI_SIMPLE_TEAM_CALLBACK_TOKEN: "parent-token",
+			PI_SIMPLE_TEAM_TEAM: "parent-team-id", PI_SIMPLE_TEAM_TEAM_NAME: "parent-team", PI_SIMPLE_TEAM_MEMBER: "lead", PI_SIMPLE_TEAM_PROCESS: "test-process", PI_SIMPLE_TEAM_PARTICIPANTS: '["lead","peer","gone"]', PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS: canManageOwnTeams ? "1" : "0",
+		});
+		const host = new ExtensionHost();
+		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-older-main-"));
+		const context = { cwd: directory, sessionManager: { getCwd: () => directory, getSessionId: () => "lead-id" } } as unknown as ExtensionContext;
+		try {
+			await run(async (params) => (await host.executeResult("team_send_message", params, context)).details as JsonRecord, calls);
+		} finally {
+			restoreEnvironment();
+			await host.shutdown();
+			fs.rmSync(directory, { recursive: true, force: true });
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	}
+
+	for (const canManageOwnTeams of [false, true]) {
+		const teammate = canManageOwnTeams ? "a managing teammate" : "an ordinary teammate";
+
+		test(`${teammate} reaches a main that still runs an older version, alone or beside a peer`, async () => {
+			await withOlderMain(canManageOwnTeams, async (send, calls) => {
+				const alone = await send({ targets: ["main"], message: "Report.", interrupt: true });
+				const both = await send({ targets: ["main", "peer", "gone"], message: "All of you.", interrupt: ["peer"] }).catch((error: Error) => error.message);
+				assert.match(String(both), /Unknown target/, "The fixture's main refuses the peer that is gone.");
+				const beside = await send({ targets: ["peer", "main"], message: "Both of you.", interrupt: true });
+				assert.deepEqual(calls, [
+					["send_main_message", { message: "Report." }],
+					["team_send_message", { targets: ["peer-id", "gone-id"], message: "All of you.", interrupt: ["peer-id"] }],
+					["team_send_message", { targets: ["peer-id"], message: "Both of you.", interrupt: ["peer-id"] }],
+					["send_main_message", { message: "Both of you." }],
+				], "Main gets each message once through its own callback, and nothing when the send to the peers is refused.");
+				assert.deepEqual([alone, beside].map(({ published, teams }) => ({ published, teams: (teams as JsonRecord[]).map(({ teamName, teamId }) => ({ teamName, teamId })) })), [1, 2].map(() => ({ published: true, teams: [{ teamName: "parent-team", teamId: "parent-team-id" }] })));
+				assert.equal(alone.instruction, "Do not wait for a reply. Continue your work or set your status to explain what you need from main.");
+				assert.equal(beside.instruction, "Do not wait for replies. Teammates will message you back.");
+			});
+		});
+
+		test(`${teammate} sends to its team as one target, and to a teammate without an ID yet by name`, async () => {
+			await withOlderMain(canManageOwnTeams, async (send, calls) => {
+				await send({ targets: ["parent-team"], message: "Everyone." });
+				await send({ targets: ["starting"], message: "Welcome.", interrupt: true });
+				assert.deepEqual(calls, [
+					["team_send_message", { targets: ["parent-team-id"], message: "Everyone.", interrupt: [] }],
+					["team_send_message", { targets: ["starting"], message: "Welcome.", interrupt: ["starting"] }],
+				]);
+			});
+		});
+
+		test(`${teammate} sends nothing when a name beside main is unknown or only itself is selected, and the refusal names main`, async () => {
+			await withOlderMain(canManageOwnTeams, async (send, calls) => {
+				await assert.rejects(send({ targets: ["main", "peer", "coordinator"], message: "All of you." }), /^Error: Unknown target "coordinator"\. Available choices: \[.*\{"name":"main","id":"main"\}\]\./);
+				await assert.rejects(send({ targets: ["lead"], message: "Me." }), /Target main to message main\.$/);
+				assert.deepEqual(calls, []);
+			});
+		});
+	}
+
+	test("a team cannot be named main, because its teammates could then not reach main", async () => {
+		const host = new ExtensionHost();
+		try {
+			await assert.rejects(host.execute("team_spawn", { teamName: "main", commonPrompt: "Wait.", startIdle: true, teammates: [{ name: "scout", systemPrompt: "Wait.", model: "fake/fake-model" }] }), /"main" is reserved/);
+		} finally {
+			await host.shutdown();
 		}
 	});
 

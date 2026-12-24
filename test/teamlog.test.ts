@@ -421,7 +421,7 @@ describe("normalizeChildEvent (child agent/tool lifecycle normalization)", () =>
 	});
 
 	test("skips tool frames for the team child tools, whose semantic entries carry the story", () => {
-		for (const toolName of ["team_send_message", "send_main_message", "team_status"]) {
+		for (const toolName of ["team_send_message", "team_status"]) {
 			expect(normalizeChildEvent("demo-team", "Implementer", { type: "tool_execution_start", toolCallId: "c1", toolName, args: {} })).toBeUndefined();
 			expect(normalizeChildEvent("demo-team", "Implementer", { type: "tool_execution_end", toolCallId: "c1", toolName, result: {}, isError: false })).toBeUndefined();
 		}

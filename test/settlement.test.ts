@@ -189,15 +189,15 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("teammate settl
 		}
 	}, 30000);
 
-	test("a fork of a transcript that never declared teammate tools still offers every team tool in its first request", async () => {
+	test("a fork of a transcript that turned the team tools off still offers every team tool in its first request", async () => {
 		const parent = await startTeam("complete", false);
 		let fork: Awaited<ReturnType<typeof startTeam>> | undefined;
 		try {
 			await waitFor(async () => parent.requests() === 1 && !(await parent.active()), "the parent history to materialize");
 			await parent.stop();
 			const entries = fs.readFileSync(parent.sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as JsonRecord);
-			// Main's own tool loadout never declares send_main_message. Pi 1.3 restores a forked transcript's loadout.
-			fs.appendFileSync(parent.sessionFile, JSON.stringify({ type: "message", id: "main-loadout", parentId: entries.at(-1)!.id, timestamp: new Date().toISOString(), message: { role: "system", content: "", toolsRemoved: [{ name: "send_main_message" }], timestamp: Date.now() } }) + "\n");
+			// Pi 1.3 restores a forked transcript's loadout, and the tools it turned off stay off.
+			fs.appendFileSync(parent.sessionFile, JSON.stringify({ type: "message", id: "main-loadout", parentId: entries.at(-1)!.id, timestamp: new Date().toISOString(), message: { role: "system", content: "", toolsRemoved: childToolNames.map((name) => ({ name })), timestamp: Date.now() } }) + "\n");
 			fork = await startTeam("complete", false, { automaticStart: true, parentSessionFile: parent.sessionFile });
 			await waitFor(async () => fork!.requests() === 1 && !(await fork!.active()), "the fork's first request");
 			const declaredTools = (fork.modelRequests[0].tools ?? []).map((tool) => tool.function?.name);
@@ -221,7 +221,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("teammate settl
 			assert.match(customInput, /<team-system-message>\\nSTARTUP_COMMON\\n<\/team-system-message>/, "The first provider request must receive the common instructions in the tagged custom briefing.");
 			assert.match(customInput, /<your-specific-system-message>\\nSTARTUP_SPECIFIC\\n<\/your-specific-system-message>/, "The first provider request must receive the individual instructions in its own tag.");
 			assert.equal(customInput.match(/STARTUP_SPECIFIC/g)?.length, 1, "Do not repeat the per-teammate assignment in the kickoff.");
-			assert.match(customInput, /team_send_message.*send_main_message/, "The custom briefing must retain coordination guidance.");
+			assert.match(customInput, /Use team_send_message to talk to teammates and to main/, "The custom briefing must retain coordination guidance.");
 			const transcript = fs.readFileSync(child.sessionFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as JsonRecord);
 			const briefing = transcript.find((entry) => entry.type === "custom_message" && String(entry.content).includes("STARTUP_COMMON"));
 			assert.equal(briefing?.customType, "pi-simple-team", "Initial briefing keeps the custom team renderer.");

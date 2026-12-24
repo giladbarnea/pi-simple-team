@@ -43,9 +43,9 @@ test("the lookup gets each Team tool's registered definition, nothing for other 
 		before[tool.name] = lookup(events, tool.name) ?? null;
 	});
 	registerChildTools(api, config("builder", ["builder", "reviewer", "main"]));
-	expect([...tools.keys()].sort()).toEqual(["get_context_window_usage", "send_main_message", "team_send_message", "team_status"]);
+	expect([...tools.keys()].sort()).toEqual(["get_context_window_usage", "team_send_message", "team_status"]);
 	for (const [name, definition] of tools) expect(lookup(events, name)).toBe(definition);
-	expect(Object.values(before)).toEqual([null, null, null, null]);
+	expect(Object.values(before)).toEqual([null, null, null]);
 	expect(lookup(events, "edit_context")).toBeUndefined();
 });
 

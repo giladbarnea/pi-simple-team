@@ -1,14 +1,14 @@
 import * as http from "node:http";
 import * as net from "node:net";
 import { defineTool, getMarkdownTheme, type AgentActivityOutcome, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { mainSendRenderers, offerTeamRows } from "./offered-rows.ts";
+import { offerTeamRows } from "./offered-rows.ts";
 import { registerSharedTool } from "./shared-renderers.ts";
 import { Type } from "typebox";
 import { formatContextWindowReport, requireKnownContextUsage } from "./context-window.ts";
 import { formatModelReference } from "./model-preflight.ts";
 import { lastRecordedModelActivity } from "./resume-message.ts";
 import { clickToggledTeamMessages, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey } from "./render.ts";
-import { targetDescription, interruptDescription } from "./team-selection.ts";
+import { interruptedTeammateIds, onlySenderSelectedError, resolveTargets, targetDescription, interruptDescription, type SelectableTeam, type TeamSelection } from "./team-selection.ts";
 import { childToolNames } from "./teammate.ts";
 
 export { childToolNames } from "./teammate.ts";
@@ -20,8 +20,8 @@ const defaultInterruptWaitTimeoutMilliseconds = 25_000;
 const lifecycleCallbackRetryAttempts = 3;
 
 /**
- * Pi 1.3 restores the tool loadout recorded in a resumed or forked transcript, and again after /tree. A teammate
- * forked from main inherits main's loadout, which never declared teammate-only tools such as send_main_message.
+ * Pi 1.3 restores the tool loadout recorded in a resumed or forked transcript, and again after /tree. Tools that the
+ * transcript turned off stay off, but a teammate always needs its team tools.
  */
 function activateChildTools(pi: ExtensionAPI): void {
 	const activeTools = pi.getActiveTools();
@@ -141,6 +141,27 @@ export async function callParent(config: ChildRuntimeConfig, tool: string, args:
 	}
 
 	return (await response.json()) as JsonRecord;
+}
+
+/** The teammate's own team, in which it can also target main. */
+export async function parentTeam(config: ChildRuntimeConfig, signal?: AbortSignal): Promise<SelectableTeam> {
+	const team = await callParent(config, "team_context", {}, signal) as unknown as SelectableTeam;
+	// A teammate that is still starting has no ID yet. Main also takes its name.
+	return { ...team, teammates: team.teammates.map(({ name, teammateId = name }) => ({ name, teammateId })), main: true };
+}
+
+/**
+ * Sends to the selected peers and to main. Main gets its message through a callback of its own, because a main that started
+ * before a package update runs older code, which answers that callback but refuses main as a target. A refused send to peers sends main nothing.
+ */
+export async function sendToParentTeam(config: ChildRuntimeConfig, selection: TeamSelection, message: string, interrupted: ReadonlySet<string>, signal?: AbortSignal): Promise<JsonRecord> {
+	const peers = selection.teammates.map((teammate) => teammate.teammateId);
+	// Older mains merge listed teammates that have no ID yet, so the whole team goes as one target.
+	const targets = selection.wholeTeam ? [selection.team.teamId] : peers;
+	const sentToPeers = peers.length > 0 ? await callParent(config, "team_send_message", { targets, message, interrupt: peers.filter((peer) => interrupted.has(peer)) }, signal) : undefined;
+	if (!selection.main) return sentToPeers!;
+	const { published, instruction, ...team } = await callParent(config, "send_main_message", { message }, signal);
+	return sentToPeers ?? { published, teams: [team], instruction };
 }
 
 type ShutdownSignal = "SIGHUP" | "SIGTERM";
@@ -413,7 +434,7 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 		defineTool({
 			name: "team_send_message",
 			label: "Team Send",
-			description: "Message teammates in your team. Use send_main_message to message main.",
+			description: "Message teammates in your team, or main. `interrupt` does not apply to main.",
 			renderShell: "self",
 			renderCall: (args, theme, context) => renderTeamToolCall("team_send_message", args, theme, context, config.participants),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_send_message", result, options, theme, context, getMarkdownTheme(), config.participants),
@@ -423,23 +444,12 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 				interrupt: Type.Optional(Type.Union([Type.Boolean(), Type.Array(Type.String({ minLength: 1 }))], { description: interruptDescription })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal) {
-				return toolResult(await callParent(config, "team_send_message", params, signal));
-			},
-		}),
-	);
-
-	registerSharedTool(
-		pi,
-		defineTool({
-			name: "send_main_message",
-			label: "Team Main",
-			description: "Send a message to the main agent.",
-			...mainSendRenderers(config.participants),
-			parameters: Type.Object({
-				message: Type.String({ description: "Message to send to the main agent" }),
-			}, { additionalProperties: false }),
-			async execute(_toolCallId, params, signal) {
-				return toolResult(await callParent(config, "send_main_message", params, signal));
+				const team = await parentTeam(config, signal);
+				const [selection] = resolveTargets([team], params.targets);
+				const interrupted = interruptedTeammateIds([team], [selection], params.interrupt);
+				const peers = selection.teammates.filter((teammate) => teammate.name !== config.teammateName);
+				if (peers.length === 0 && !selection.main) throw new Error(onlySenderSelectedError);
+				return toolResult(await sendToParentTeam(config, { ...selection, teammates: peers }, params.message, interrupted, signal));
 			},
 		}),
 	);

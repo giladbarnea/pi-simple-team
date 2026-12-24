@@ -2,12 +2,15 @@ export interface SelectableTeam {
 	teamName: string;
 	teamId: string;
 	teammates: Array<{ name: string; teammateId: string }>;
+	/** Set for the team a teammate belongs to: there, it can also target main. */
+	main?: boolean;
 }
 
 export interface TeamSelection {
 	team: SelectableTeam;
 	teammates: SelectableTeam["teammates"];
 	wholeTeam: boolean;
+	main: boolean;
 }
 
 export interface DormantTeammateMatch {
@@ -16,6 +19,7 @@ export interface DormantTeammateMatch {
 }
 
 export const targetDescription = "Team or teammate names or IDs. A team selects all its teammates. Names must be unique in your available teams. Use IDs to resolve duplicate names. Overlapping selections count once.";
+export const onlySenderSelectedError = "These targets select no teammate other than yourself. Target main to message main.";
 export const interruptDescription = "True interrupts all selected recipients. A list uses the same names or IDs as targets and must select only message recipients. False or omitted interrupts none.";
 
 /** @example resolveNamedId([{ name: "scout", id: "session-1" }], "session-1", "teammates").name // "scout" */
@@ -35,8 +39,9 @@ export function resolveTeammates<Member extends { name: string; teammateId: stri
 
 function targetCandidates(teams: readonly SelectableTeam[]) {
 	return teams.flatMap((team) => [
-		{ name: team.teamName, id: team.teamId, team, teammate: undefined },
-		...team.teammates.map((teammate) => ({ name: teammate.name, id: teammate.teammateId, team, teammate })),
+		{ name: team.teamName, id: team.teamId, team, teammates: team.teammates, wholeTeam: true, main: false },
+		...team.teammates.map((teammate) => ({ name: teammate.name, id: teammate.teammateId, team, teammates: [teammate], wholeTeam: false, main: false })),
+		...(team.main ? [{ name: "main", id: "main", team, teammates: [], wholeTeam: false, main: true }] : []),
 	]);
 }
 
@@ -73,10 +78,10 @@ export function resolveTargets(teams: readonly SelectableTeam[], identifiers: re
 	const selected = new Map<string, TeamSelection>();
 	for (const identifier of identifiers) {
 		const match = resolveNamedId(candidates, identifier, "targets");
-		const selection = selected.get(match.team.teamId) ?? { team: match.team, teammates: [], wholeTeam: false };
-		const additions = match.teammate ? [match.teammate] : match.team.teammates;
-		selection.teammates.push(...additions.filter((teammate) => !selection.teammates.some((existing) => existing.teammateId === teammate.teammateId)));
-		selection.wholeTeam ||= match.teammate === undefined;
+		const selection = selected.get(match.team.teamId) ?? { team: match.team, teammates: [], wholeTeam: false, main: false };
+		selection.teammates.push(...match.teammates.filter((teammate) => !selection.teammates.includes(teammate)));
+		selection.wholeTeam ||= match.wholeTeam;
+		selection.main ||= match.main;
 		selected.set(match.team.teamId, selection);
 	}
 	return [...selected.values()];

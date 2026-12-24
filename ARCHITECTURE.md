@@ -196,7 +196,7 @@ The transport decides only how a child process starts and stops: `pi --mode rpc`
 
 Teammate messages are pushed into recipient sessions. An ordinary message starts an idle teammate's turn. The child handles interrupt deliveries itself: it aborts its active turn, waits to settle, then takes the message. `interrupt` can select all recipients or a subset using the same names and IDs as `targets`.
 
-Message tools return `published: true`, whole-team status, and post-call instructions. `team_send_message` groups status under each selected team's name and ID. `send_main_message` identifies the one parent team directly. Publication does not promise completed delivery. A later failure is pushed to the original sender. If that notification also fails, it is logged without recursively generating another notification.
+Message tools return `published: true`, whole-team status, and post-call instructions. `team_send_message` groups status under each selected team's name and ID. A message to main travels through a callback of its own, `send_main_message`, which is not a tool. Every running main answers it, so a teammate started from updated files also reaches a main that still runs older code. Publication does not promise completed delivery. A later failure is pushed to the original sender. If that notification also fails, it is logged without recursively generating another notification.
 
 Kickoff, resumption instructions, and ordinary messages share the publication log and per-recipient queues. This preserves complete messages and prevents peer messages from overtaking a queued kickoff.
 
@@ -204,7 +204,7 @@ Kickoff, resumption instructions, and ordinary messages share the publication lo
 
 `team-selection.ts` resolves names and IDs for messaging, context usage, logs, resume subsets, and interruption subsets. An ambiguous name reports usable IDs. Callers replace the name in the same field. Selection never grants access to another runtime's teams.
 
-Messages, context usage, and logs share `targets`. A team selects its teammates. A teammate selects itself. Lists can cross permitted teams, and overlaps count once. Messaging validates the whole target list and interrupt subset before publishing anything.
+Messages, context usage, and logs share `targets`. A team selects its teammates. A teammate selects itself. In a teammate's `team_send_message`, `main` selects the main agent; selecting the team does not include it. Lists can cross permitted teams, and overlaps count once. Messaging validates the whole target list and interrupt subset before publishing anything.
 
 `team_log` applies one global row limit across selected teams. Its opaque cursor contains the timestamp, team ID, and local sequence. This preserves pagination when different teams have the same sequence numbers. The result groups tables by team name and ID.
 
