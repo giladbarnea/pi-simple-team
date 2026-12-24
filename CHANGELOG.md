@@ -2,7 +2,7 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
-## Unreleased
+## 2.0.62
 
 - In `/team`, you can now zoom into Status. Enter opens a teammate: its current call, its last message each way, its brief and its session ID.
 - The zoomed Status also shows who works and who is idle.
