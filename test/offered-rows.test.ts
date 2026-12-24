@@ -70,7 +70,7 @@ function savedRow(renderers: ToolRenderers | undefined, toolName: string, args: 
 test("a teammate that cannot start teams draws main's saved Team rows as main does, and gets none of main's tools", () => {
 	const main = load();
 	const teammate = loadTeammate();
-	assert.deepEqual([...teammate.tools.keys()].sort(), ["get_context_window_usage", "send_main_message", "team_send_message", "team_status"]);
+	assert.deepEqual([...teammate.tools.keys()].sort(), ["get_context_window_usage", "team_send_message", "team_status"]);
 	for (const [toolName, { args, details, header }] of Object.entries(savedCalls)) {
 		for (const expanded of [false, true]) {
 			const row = savedRow(teammate.resolve(toolName), toolName, args, details, expanded);
@@ -87,17 +87,6 @@ test("a teammate draws the reattach notice it inherited from main as main does",
 	const draw = ({ messageRenderers }: ReturnType<typeof load>): string[] => new CustomMessageComponent(message, messageRenderers.get(message.customType)).render(100).map((line) => stripVTControlCharacters(line).trimEnd());
 	assert.deepEqual(draw(loadTeammate()), ["", "● Team Reattached · demo builder, reviewer · 1 was working · ctrl+o to read"]);
 	assert.deepEqual(draw(loadTeammate()), draw(load()));
-});
-
-test("a teammate's session opened on its own draws send_main_message as the teammate did, without the tool", () => {
-	const alone = load();
-	const args = { message: "First line.\nSecond line." };
-	assert.equal(alone.tools.has("send_main_message"), false);
-	for (const expanded of [false, true]) {
-		const row = savedRow(alone.resolve("send_main_message"), "send_main_message", args, { published: true }, expanded);
-		assert.match(row[1]!, /^● Team Send → main/);
-		assert.deepEqual(row, savedRow(loadTeammate().resolve("send_main_message"), "send_main_message", args, { published: true }, expanded));
-	}
 });
 
 test("offered rows name models as main's rows do, from the session's model registry", () => {

@@ -1,7 +1,7 @@
 /** Main requests one of `low` to `max`. Pi can run a teammate at `off` or `minimal` when the model supports less. */
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
-export const childToolNames = ["get_context_window_usage", "team_send_message", "send_main_message", "team_status"] as const;
+export const childToolNames = ["get_context_window_usage", "team_send_message", "team_status"] as const;
 
 export interface Teammate {
 	name: string;

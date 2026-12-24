@@ -883,7 +883,7 @@ describe("teamLogLines", () => {
 		expect(lines[1]).toContain("«warning:interrupt»");
 	});
 
-	test("a send_main_message report renders as a message to main", () => {
+	test("a report to main renders as a message to main", () => {
 		const entries = [logEntry({ sequence: 30, kind: "main_message", teammate: "implementer", summary: "all gates green" })];
 		const lines = teamLogLines(taggingTheme, logView(entries));
 		expect(lines[1]).toContain("message");
@@ -1662,24 +1662,6 @@ describe("teammate pane (issue 51)", () => {
 		expect(pane).toContain(`Team Send ${g.arrow} reviewer`);
 		expect(pane).toContain("Please review the atlas.");
 		expect(pane).not.toContain('"published"');
-	});
-
-	test("a teammate's send_main_message result renders as a send to main, not as its raw JSON", () => {
-		const payload = { teamName: "context-engineering", teamId: "01a1ed71-context-engineering", published: true, status: {}, instruction: "Do not wait for a reply." };
-
-		const pane = teammatePane("send_main_message", { message: "The atlas is ready." }, jsonResult(payload));
-
-		expect(pane).toContain(`Team Send ${g.arrow} main`);
-		expect(pane).toContain("The atlas is ready.");
-		expect(pane).not.toContain('"published"');
-	});
-
-	test("a teammate's failed send_main_message shows the first line collapsed and every line expanded", () => {
-		const failure = { text: "team runtime rejected send_main_message: 503 Main is restarting\nRetry in a few seconds.", isError: true };
-		const header = `● Team Send ${g.arrow} main · 4 words · team runtime rejected send_main_message: 503 Main is restarting`;
-
-		expect(teammatePane("send_main_message", { message: "The atlas is ready." }, failure).split("\n").slice(1)).toEqual([header]);
-		expect(teammatePane("send_main_message", { message: "The atlas is ready." }, failure, true).split("\n").slice(1)).toEqual([header, "  Retry in a few seconds."]);
 	});
 
 	test("a teammate's get_context_window_usage renders its own meter row under its own name", () => {

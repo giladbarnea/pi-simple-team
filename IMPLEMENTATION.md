@@ -67,7 +67,7 @@ Live management uses the extension runtime's private owner symbol. An managing t
 
 The manifest registry is project-wide, so durable discovery adds a second boundary. In an managing runtime, `team_list` and `team_resume` accept only manifests whose `originMainSessionId` matches the managing teammate's Pi session ID.
 
-`team_send_message` resolves names and IDs across parent-team peers and owned teams, then routes each selection through its runtime. An unknown target fails before any delivery: the error names matching dormant teammates of resumable current-project teams and requires `team_resume`, or points to `team_list` when none match. `team_status` uses the parent callback when `team` is omitted and an owned team when `team` is set. `get_context_window_usage` reports the managing session when `targets` is omitted and owned teammates when targets are present.
+`team_send_message` resolves names and IDs across parent-team peers, the parent team's main and owned teams, then routes each selection through its runtime. An unknown target fails before any delivery: the error names matching dormant teammates of resumable current-project teams and requires `team_resume`, or points to `team_list` when none match. `team_status` uses the parent callback when `team` is omitted and an owned team when `team` is set. `get_context_window_usage` reports the managing session when `targets` is omitted and owned teammates when targets are present.
 
 The capability travels through the child environment and persists on `TeamManifestMember`.
 

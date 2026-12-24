@@ -199,9 +199,8 @@ Kept minimal:
 | | On everyone | `get_context_window_usage` |
 | | On self | `schedule_wake`, `wake_when`, `list_wakes`, `cancel_wakes` |
 | **Managing teammate** | On self and own teams | Same tools as the main agent |
-| | With parent team | `team_send_message`, `team_status`, `send_main_message` |
-| **Teammates** | With team | `team_send_message` |
-| | With main | `send_main_message` |
+| | With parent team and its main | `team_send_message`, `team_status` |
+| **Teammates** | With team and main | `team_send_message` |
 | | On self | `get_context_window_usage`, `schedule_wake`, `wake_when`, `list_wakes`, `cancel_wakes` |
 | **Everyone** | For everyone | `team_status` |
 
@@ -222,7 +221,7 @@ Kept minimal:
 
 **Importing a conversation.** `team_spawn` and `team_add_teammates` can also use a stopped conversation. Set `session` on its teammate definition to an exact ID in the team's project (resume or create), or an existing absolute JSONL path, including from another project, where it keeps running. A teammate of a stopped team moves to the new team with its conversation. A teammate that you removed, or whose team expired, can join a team in the same way. Omit model/thinking to keep Pi’s saved settings or defaults. `startIdle` keeps it asleep until you message it. A teammate of a running team and a conversation with pending reminders are refused, naming the blocking state. Source processes must be stopped first: Pi has no session writer locks, and an ordinary process or surviving pane may be invisible to Simple Team. An unresolved import stays reserved and is not restarted automatically.
 
-**Targets.** Existing teammates can be selected by name or Pi session ID in the same input field. Messages, logs, and context usage share a `targets` list. Select a team for all its teammates, or select individual teammates across your teams. Ambiguous names return IDs you can use instead.
+**Targets.** Existing teammates can be selected by name or Pi session ID in the same input field. Messages, logs, and context usage share a `targets` list. Select a team for all its teammates, or select individual teammates across your teams. A teammate can also target `main` with `team_send_message`. Ambiguous names return IDs you can use instead.
 
 **Updating a teammate.** `team_update_teammates` changes a live teammate's model, thinking level, extensions or Pi CLI options in its own conversation. An idle teammate restarts at once, in its pane if it has one; a busy one keeps working and is updated when its run settles, or at once with `interrupt: true`. A managing teammate is never held: while it or any of its own teammates works, the call fails and tells main to ask it to soft-pause them, and the same call succeeds once they are idle. The restarted teammate gets a message with its new settings and the teams its restart stopped, so it can resume them. Main gets a message when a held update applies; `team_shutdown` lists any it drops. `team_resume` takes the same changes in `teammateUpdates` for the teammates it resumes. Instructions and `forkContext` stay as created.
 

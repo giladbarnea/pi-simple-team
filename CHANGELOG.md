@@ -2,6 +2,10 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- Breaking: `send_main_message` is removed. A teammate now reaches main with `team_send_message` and the target `main`, alone or together with other teammates. Change instructions of yours that name the old tool.
+
 ## 2.0.64
 
 - The included communication skills are updated to [`soft-skills`](https://www.npmjs.com/package/soft-skills) 2.1.51. `ai-to-leader` now asks agents to load it at the start of every session, and to write messages that are easier to skim. One small skill is new: `soft-skills` leads agents to the files that the others share.

@@ -17,7 +17,7 @@ import { pendingWakeCount } from "@giladbarnea/pi-wake/records";
 import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
 import { composeReattachmentMessage, composeReloadMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
-import { callParent, isInertTeamCopy, readChildRuntimeConfig, registerChildTools } from "./child-tools.ts";
+import { callParent, isInertTeamCopy, parentTeam, readChildRuntimeConfig, registerChildTools, sendToParentTeam } from "./child-tools.ts";
 import { registerSharedTool } from "./shared-renderers.ts";
 import {
 	canonicalProjectDirectory,
@@ -45,7 +45,7 @@ import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
 import type { TeammateDossier } from "./team-zoom-status.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { resolveTargets, resolveTeammates, interruptedTeammateIds, findUnknownTarget, unknownTargetMessage, targetDescription, interruptDescription, type DormantTeammateMatch, type SelectableTeam } from "./team-selection.ts";
+import { resolveTargets, resolveTeammates, interruptedTeammateIds, findUnknownTarget, unknownTargetMessage, onlySenderSelectedError, targetDescription, interruptDescription, type DormantTeammateMatch, type SelectableTeam } from "./team-selection.ts";
 import type { Teammate, TeammateRecord, TeammateUpdate, ThinkingLevel } from "./teammate.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -152,7 +152,6 @@ const teamLiteExtensionPath = fileURLToPath(import.meta.url);
 const thinkingLevels = ["low", "medium", "high", "xhigh", "max"] as const;
 const defaultThinkingLevel = "xhigh" satisfies ThinkingLevel;
 const deliveryTimeoutMilliseconds = 30_000;
-const onlySenderSelectedError = "These targets select no teammate other than yourself. Use send_main_message to message main.";
 const defaultRpcShutdownGraceMilliseconds = 1_000;
 /** Time for main's own shutdown to mark its teams before an exit notice is sent, for signals that reach main and its teammates together. */
 const exitNoticeGraceMilliseconds = 2_000;
@@ -2079,7 +2078,7 @@ export default function (pi: ExtensionAPI) {
 					const teammateNames = teammateSpecs.map((teammate) => compactName(teammate.name));
 					const duplicateNames = teammateNames.filter((name, index) => teammateNames.indexOf(name) !== index);
 					if (duplicateNames.length > 0) throw new Error(`Duplicate teammate name(s): ${[...new Set(duplicateNames)].join(", ")}`);
-					if (teammateNames.includes("main")) throw new Error('"main" is reserved');
+					if ([teamName, ...teammateNames].includes("main")) throw new Error('"main" is reserved');
 
 					validateTeammateModels(teammateSpecs.filter((spec) => spec.model !== undefined) as Array<Teammate & { model: string }>, availableModels);
 					const forksContext = teammateSpecs.some((teammate) => Boolean(teammate.forkContext));
@@ -2637,7 +2636,7 @@ export default function (pi: ExtensionAPI) {
 			name: "team_send_message",
 			label: "Team Send",
 			description: childRuntimeConfig
-				? "Message teammates in your parent team or teams you own."
+				? "Message teammates in your parent team or teams you own, or your parent team's main. `interrupt` does not apply to main."
 				: "Message teammates in teams you own.",
 			promptSnippet: "Message your teammates.",
 			renderShell: "self",
@@ -2649,23 +2648,22 @@ export default function (pi: ExtensionAPI) {
 				interrupt: Type.Optional(Type.Union([Type.Boolean(), Type.Array(Type.String({ minLength: 1 }))], { description: interruptDescription })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal, _onUpdate, context) {
-				const parent = childRuntimeConfig ? await callParent(childRuntimeConfig, "team_context", {}, signal) as unknown as SelectableTeam : undefined;
+				const parent = childRuntimeConfig ? await parentTeam(childRuntimeConfig, signal) : undefined;
 				const candidates = [...ownedTargetTeams(owner), ...(parent ? [parent] : [])];
 				const unknownTarget = findUnknownTarget(candidates, params.targets);
 				if (unknownTarget !== undefined) throw new Error(unknownTargetMessage(unknownTarget, candidates, dormantTeammateMatches(context, unknownTarget)));
 				const selected = resolveTargets(candidates, params.targets);
 				const interrupted = interruptedTeammateIds(candidates, selected, params.interrupt);
 				const selections = selected.map((selection) => selection.team === parent ? { ...selection, teammates: selection.teammates.filter((teammate) => teammate.name !== childRuntimeConfig!.teammateName) } : selection);
-				if (selected.some((selection) => selection.team === parent) && selections.every((selection) => selection.teammates.length === 0)) throw new Error(onlySenderSelectedError);
+				if (selected.some((selection) => selection.team === parent) && selections.every((selection) => selection.teammates.length === 0 && !selection.main)) throw new Error(onlySenderSelectedError);
 				const statuses: JsonRecord[] = [];
 				const recipients: Array<{ name: string; contextPercent?: number }> = [];
+				let instruction = "Do not wait for replies. Teammates will message you back.";
 				for (const selection of selections) {
 					if (selection.team === parent) {
-						if (selection.teammates.length === 0) continue;
-						const result = await callParent(childRuntimeConfig!, "team_send_message", {
-							targets: selection.teammates.map((teammate) => teammate.teammateId), message: params.message,
-							interrupt: selection.teammates.filter((teammate) => interrupted.has(teammate.teammateId)).map((teammate) => teammate.teammateId),
-						}, signal);
+						if (selection.teammates.length === 0 && !selection.main) continue;
+						const result = await sendToParentTeam(childRuntimeConfig!, selection, params.message, interrupted, signal);
+						if (selections.length === 1) instruction = String(result.instruction);
 						statuses.push(...result.teams as JsonRecord[]);
 						recipients.push(...selection.teammates.map((teammate) => ({ name: teammate.name })));
 						continue;
@@ -2675,7 +2673,7 @@ export default function (pi: ExtensionAPI) {
 					statuses.push({ ...teamIdentity(team), status: formatStatus(team) });
 					recipients.push(...selection.teammates.map((recipient) => agentContext(team.members.get(recipient.name)!)));
 				}
-				return toolResult({ published: true, teams: statuses, instruction: "Do not wait for replies. Teammates will message you back." }, { agentContext: recipients });
+				return toolResult({ published: true, teams: statuses, instruction }, { agentContext: recipients });
 			},
 		}),
 	);

@@ -42,7 +42,7 @@ describe("custom briefing proactive handoff instruction (review issue 3)", () =>
 	test("tells the teammate to notify the blocking party before setting a waiting status", () => {
 		const text = prompt();
 		expect(text).toContain("waiting");
-		expect(text).toMatch(/team_send_message|send_main_message/);
+		expect(text).toContain("team_send_message");
 	});
 });
 

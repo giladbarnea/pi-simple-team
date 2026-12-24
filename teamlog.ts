@@ -277,7 +277,7 @@ export function renderTeamLogPage(view: TeamLogPageView): string {
 }
 
 /** Child team tools always emit a semantic entry (send/main_message/status), so their tool frames would be pure triplication. */
-const TEAM_CHILD_TOOLS = new Set(["team_send_message", "send_main_message", "team_status"]);
+const TEAM_CHILD_TOOLS = new Set(["team_send_message", "team_status"]);
 
 export function normalizeChildEvent(team: string, teammate: string, event: Record<string, unknown>): TeamLogEntryInput | undefined {
 	const type = event.type;

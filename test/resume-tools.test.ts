@@ -59,7 +59,7 @@ for (const canManageOwnTeams of [false, true]) {
 		const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-simple-team-fork-tree-"));
 		const main = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ accepted: true }) });
 		try {
-			// Main's recorded tools never declare send_main_message, and Pi 1.3 restores them on fork and on /tree.
+			// Pi 1.3 restores main's recorded tools on fork and on /tree.
 			const mainSessionFile = await recordSession(directory, true);
 			const fork = SessionManager.forkFrom(mainSessionFile, directory, path.join(directory, "sessions"));
 			const mainTurn = fork.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
