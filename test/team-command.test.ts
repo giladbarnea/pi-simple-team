@@ -7,6 +7,7 @@ import { getKeybindings, KeybindingsManager, setKeybindings, TUI_KEYBINDINGS, vi
 
 import teamExtension from "../index.ts";
 import { glyphs } from "../render-support/glyphs.ts";
+import { composeTeamBriefing } from "../team-briefing.ts";
 import { openTeamOverview, type TeamSnapshot } from "../team-ui.ts";
 import { appendTeamLog, timeOfDay, type TeamLogEntry } from "../teamlog.ts";
 import { piModelRegistry } from "./model-registry.ts";
@@ -168,6 +169,7 @@ function liveSnapshot(log: TeamLogEntry[], statusPhrase = "Standing by"): TeamSn
 			reviewer: { word: "working", phrase: statusPhrase, updated: "August 12, 10:00:01" },
 		},
 		teammates: { reviewer: { name: "reviewer", live: true, model: "openai-codex/gpt-6-luna", thinking: "high", contextPercent: 42 } },
+		dossiers: { reviewer: { brief: "Review the change.", sessionId: "session-reviewer", firstLogSequence: 1 } },
 		log,
 	};
 }
@@ -555,6 +557,229 @@ describe("/team zoom expanded calls (issues 74 and 75)", () => {
 			});
 		});
 	}
+});
+
+describe("/team zoomed Status (issue 73)", () => {
+	const now = Date.parse("2026-12-03T14:00:00Z");
+	const minutesAgo = (minutes: number): number => now - minutes * 60_000;
+	const event = (minutes: number, teammate: string, kind: TeamLogEntry["kind"], details: Record<string, unknown> = {}): TeamLogEntry =>
+		logEntry({ sequence: 0, kind, teammate, details, epochMilliseconds: minutesAgo(minutes), timestamp: new Date(minutesAgo(minutes)).toISOString() });
+	/** A message as the log records it. To a teammate: published, then delivered, then accepted by its process. */
+	const send = (minutes: number, from: string, to: string, message: string, steps = 3): TeamLogEntry[] => to === "main" ? [event(minutes, from, "main_message", { message })]
+		: [event(minutes, to, "send", { from, to, message }), event(minutes, to, "deliver", { from, to }), event(minutes, to, "ack")].slice(0, steps).map((entry) => ({ ...entry, summary: message }));
+	const call = (minutes: number, teammate: string, id: string, command: string, outcome?: "ok" | "failed"): TeamLogEntry[] => [
+		event(minutes, teammate, "tool_start", { toolCallId: id, toolName: "bash", args: { command } }),
+		...(outcome ? [event(minutes, teammate, "tool_end", { toolCallId: id, toolName: "bash", isError: outcome === "failed", result: { content: [] } })] : []),
+	];
+
+	function team(roster: string[], entries: TeamLogEntry[], overrides: Partial<TeamSnapshot> = {}): TeamSnapshot {
+		const each = <Value>(value: (name: string) => Value): Record<string, Value> => Object.fromEntries(roster.map((name) => [name, value(name)]));
+		return {
+			name: "zoomed", created: new Date(minutesAgo(90)).toISOString(), roster,
+			statuses: { ...each((name) => ({ word: "reading", phrase: `${name} says hello`, updated: new Date(minutesAgo(9)).toISOString() })), main: { word: "available", phrase: "Main agent", updated: new Date(minutesAgo(90)).toISOString() } },
+			teammates: each((name) => ({ name, live: true, model: "fake/model", thinking: "high", contextPercent: 42 })),
+			dossiers: each((name) => ({ brief: `Brief of ${name}.`, sessionId: `session-${name}`, workChangedAt: minutesAgo(25), firstLogSequence: 1 })),
+			log: entries.map((entry, index) => ({ ...entry, sequence: index + 1 })),
+			...overrides,
+		};
+	}
+
+	async function withStatus(source: () => TeamSnapshot, drive: (tools: { frame: () => string; press: (...keys: string[]) => void; component: Component }) => void, rows = 44): Promise<void> {
+		setSystemTime(new Date(now));
+		try {
+			await withZoom(source, (component) => {
+				const frame = (): string => component.render(100).join("\n");
+				const press = (...keys: string[]): void => { for (const key of keys) { frame(); component.handleInput?.(key); } };
+				press(up, enter);
+				drive({ frame, press, component });
+			}, rows);
+		} finally {
+			setSystemTime();
+		}
+	}
+	const plain = stripVTControlCharacters;
+	const lineWith = (frame: string, text: string): string => {
+		const line = frame.split("\n").find((candidate) => plain(candidate).includes(text));
+		assert.ok(line, `Expected a line with ${JSON.stringify(text)}. Got:\n${plain(frame)}`);
+		return line;
+	};
+
+	test("shows every teammate closed, from the first, and Enter opens the selected one below its row", async () => {
+		const roster = Array.from({ length: 7 }, (_, index) => `mate-${index + 1}`);
+		await withStatus(() => team(roster, [...call(5, "mate-2", "a", "npm test", "failed"), ...send(4, "mate-2", "main", "Tests\n\nfail"), ...send(3, "main", "mate-2", "Fix them")]), ({ frame, press }) => {
+			for (const name of roster) assert.match(plain(frame()), new RegExp(`${name} says hello`));
+			assert.doesNotMatch(plain(frame()), /Main agent|Brief of/, "Main is not a teammate, and a team of several starts closed.");
+			expectSelected(frame(), /mate-1 /);
+			press(down, enter);
+			assert.match(plain(frame()), /mate-2 says hello[\s\S]*last {2}bash · npm test[\s\S]*calls {2}1 · 1 failed[\s\S]*sent {2}Tests fail +4m[\s\S]*received {2}Fix them +3m[\s\S]*brief {2}Brief of mate-2\.[\s\S]*session {2}session-mate-2[\s\S]*mate-3 says hello/);
+			expectSelected(frame(), /mate-2 /);
+			press(enter);
+			assert.doesNotMatch(plain(frame()), /Brief of/, "Enter on an open teammate closes it.");
+		});
+	});
+
+	test("labels end under the name and every text starts under the status word", async () => {
+		await withStatus(() => team(["a-long-teammate-name"], [...send(4, "a-long-teammate-name", "main", "Half done")]), ({ frame }) => {
+			const rows = plain(frame()).split("\n");
+			const column = rows.find((row) => row.includes("reading"))!.indexOf("reading");
+			for (const [label, text] of [["", "a-long-teammate-name says hello"], ["sent", "Half done"], ["brief", "Brief of"], ["session", "session-a"]] as const) {
+				const row = rows.find((candidate) => candidate.includes(`${label}  ${text}`));
+				assert.equal(row?.indexOf(text), column, `${label || "phrase"}:\n${rows.join("\n")}`);
+			}
+		});
+	});
+
+	test("a team of one opens by itself, and stays closed once Enter closes it", async () => {
+		await withStatus(() => team(["solo"], []), ({ frame, press }) => {
+			assert.match(plain(frame()), /Brief of solo\./);
+			press(enter);
+			assert.doesNotMatch(plain(frame()), /Brief of solo\./);
+		});
+	});
+
+	test("shows the running call and the pulse while a teammate works, then its last call and idle time", async () => {
+		const working = { working: { names: ["solo"], pulse: "●••" } };
+		await withStatus(() => team(["solo"], [...call(6, "solo", "a", "first", "ok"), ...call(4, "solo", "b", "second"), ...call(3, "solo", "c", "third", "ok")], working), ({ frame }) => {
+			assert.match(plain(frame()), /now {2}bash · second +4m/, "The call still running, not the latest one that ended.");
+			assert.match(plain(lineWith(frame(), "42% context")), /●•• 25m/);
+		});
+		await withStatus(() => team(["solo"], [...call(4, "solo", "b", "second"), event(2, "solo", "agent_settled")]), ({ frame }) => {
+			assert.match(plain(frame()), /last {2}bash · second +4m/);
+			assert.match(plain(lineWith(frame(), "42% context")), /idle 25m/);
+		});
+		const stopped = team(["solo"], []);
+		stopped.teammates.solo!.live = false;
+		await withStatus(() => stopped, ({ frame }) => {
+			assert.match(plain(lineWith(frame(), "42% context")), /high +│/, "A stopped teammate neither works nor idles.");
+		});
+	});
+
+	test("counts a message as received once the teammate's process accepted it", async () => {
+		const entries = [...send(9, "main", "solo", "Accepted"), ...send(8, "main", "solo", "Refused", 2), ...send(7, "main", "solo", "Still waiting", 1)];
+		await withStatus(() => team(["solo"], entries), ({ frame }) => {
+			assert.match(plain(frame()), /received {2}Accepted +9m/);
+		});
+		const [first, second] = [send(9, "main", "solo", "First"), send(9, "main", "solo", "Second")];
+		await withStatus(() => team(["solo"], [first[0]!, second[0]!, ...first.slice(1)]), ({ frame }) => {
+			assert.match(plain(frame()), /received {2}First/, "The second message is published, but not delivered yet.");
+		});
+	});
+
+	test("shows no time in the first minute of working or idling", async () => {
+		const source = team(["solo", "busy"], [], { working: { names: ["busy"], pulse: "●••" } });
+		source.dossiers.solo!.workChangedAt = now - 59_000;
+		source.dossiers.busy!.workChangedAt = now - 59_000;
+		await withStatus(() => source, ({ frame }) => {
+			assert.match(plain(frame()), /high +idle│[\s\S]*high +●••│/);
+		});
+	});
+
+	test("names the other side only when it isn't main, and never shows the startup briefing as a message", async () => {
+		const briefing = composeTeamBriefing("zoomed", "Shared", "solo", "Brief of solo.", ["solo"]);
+		await withStatus(() => team(["solo"], [...send(30, "main", "solo", briefing)]), ({ frame }) => {
+			assert.doesNotMatch(plain(frame()), /received|sent/, "A teammate without messages has no message rows.");
+		});
+		await withStatus(() => team(["solo", "peer"], [...send(8, "peer", "solo", "Your turn"), ...send(7, "solo", "peer", "Taking it")]), ({ frame, press }) => {
+			press(enter);
+			assert.match(plain(frame()), /sent {2}to peer: Taking it[\s\S]*received {2}peer: Your turn/);
+		});
+	});
+
+	test("Down stops only at texts with more to show, and Enter shows them whole", async () => {
+		const brief = Array.from({ length: 60 }, (_, index) => `- rule ${index + 1}`).join("\n");
+		const message = `**Start** ${"middle ".repeat(20)} end-of-message`;
+		const source = team(["solo", "next"], [...send(4, "solo", "main", "Short"), ...send(3, "main", "solo", message)]);
+		source.dossiers.solo!.brief = brief;
+		await withStatus(() => source, ({ frame, press, component }) => {
+			press(enter, down);
+			expectSelected(frame(), /received {2}Start middle/);
+			assert.doesNotMatch(plain(frame()), /end-of-message/);
+			press(enter);
+			assert.match(plain(frame()), /end-of-message/);
+			press(down);
+			expectSelected(frame(), /brief {2}- rule 1/);
+			assert.match(plain(frame()), /rule 4\b[\s\S]*⋯ 56 of 60 lines hidden · Enter shows all/);
+			press(enter);
+			assert.doesNotMatch(plain(frame()), /lines hidden/);
+			for (let page = 0; page < 3; page++) press("\x1b[6~");
+			assert.match(plain(frame()), /rule 60\b[\s\S]*session-solo/, "A brief longer than the view scrolls to its end.");
+			press(down);
+			expectSelected(frame(), /next /);
+			assert.equal(component.render(100).length, 39, "The frame keeps its height.");
+		});
+	});
+
+	test("opening a teammate at the bottom scrolls its details into view", async () => {
+		const roster = Array.from({ length: 12 }, (_, index) => `mate-${index + 1}`);
+		await withStatus(() => team(roster, []), ({ frame, press }) => {
+			for (let index = 0; index < 11; index++) press(down);
+			press(enter);
+			expectSelected(frame(), /mate-12 /);
+			assert.match(plain(frame()), /session-mate-12/);
+		}, 26);
+	});
+
+	test("the selected teammate stays selected and open while others join or leave", async () => {
+		let source = team(["first", "second", "third"], []);
+		await withStatus(() => source, ({ frame, press }) => {
+			press(down, enter);
+			source = team(["second", "third", "fourth"], []);
+			expectSelected(frame(), /second /);
+			assert.match(plain(frame()), /Brief of second\./);
+			source = team(["third", "fourth"], []);
+			expectSelected(frame(), /third /);
+			assert.doesNotMatch(plain(frame()), /Brief of/);
+		});
+	});
+
+	test("an empty team says so, and Enter goes back", async () => {
+		await withStatus(() => team([], []), ({ frame, press }) => {
+			assert.match(plain(frame()), /No teammates\./);
+			press(enter);
+			assert.match(plain(frame()), /Status · latest/);
+		});
+	});
+
+	test("up to 72 columns, details start at the selection bar's column, each label on a line of its own", async () => {
+		const palette: Record<string, string> = { dim: "\x1b[38;5;240m", borderMuted: "\x1b[38;5;236m" };
+		const narrowTheme = { ...zoomTheme, fg: (token: string, text: string): string => palette[token] ? `${palette[token]}${text}\x1b[39m` : zoomTheme.fg(token, text) };
+		const source = team(["solo"], [...call(6, "solo", "a", "npm test", "failed"), ...send(4, "solo", "main", `Half done ${"and more ".repeat(20)}`)]);
+		setSystemTime(new Date(now));
+		try {
+			await withZoom(() => source, (component) => {
+				const overlayWidth = (columns: number): number => Math.floor(columns * 0.9);
+				const frame = (columns: number): string => component.render(overlayWidth(columns)).join("\n");
+				frame(46);
+				component.handleInput?.(up);
+				component.handleInput?.(enter);
+				const rows = frame(46).split("\n");
+				const seen = rows.map(plain);
+				const bar = seen.find((row) => row.includes("solo "))!.indexOf(glyphs().codeBar);
+				const at = (text: string): number => seen.findIndex((row) => row.slice(bar).startsWith(text));
+				assert.ok(at("── last ─") > 0 && at("── calls 1 · 1 failed ─") > 0 && at("── brief ─") > 0, seen.join("\n"));
+				assert.match(seen[at("── sent ─")]!, /─ 4m│/);
+				assert.equal(at("Half done and more"), at("── sent ─") + 1, "The text starts under its label, at the bar's column.");
+				assert.equal(at("  fake/model"), at("── last ─") - 1, "The facts that left the teammate's row stand above the first label.");
+				assert.ok(rows[at("── sent ─")]!.includes(`${palette.borderMuted}─\x1b[39m ${palette.dim}sent\x1b[39m ${palette.borderMuted}─`), "A label is dim on a borderMuted line.");
+
+				component.handleInput?.(down);
+				expectSelected(frame(46), /▌─ sent ─/);
+				assert.match(plain(frame(72)), /── brief ─/);
+				assert.match(plain(frame(73)), / brief {2}Brief of solo\./, "From 73 columns, labels sit in the margin.");
+				expectSelected(frame(73), / sent {2}Half done/);
+			}, 44, narrowTheme);
+		} finally {
+			setSystemTime();
+		}
+	});
+
+	test("keeps the frame's width at every terminal width", async () => {
+		await withStatus(() => team(["solo"], [...call(4, "solo", "a", "npm test"), ...send(4, "solo", "main", "Long ".repeat(40))]), ({ component }) => {
+			for (let width = 1; width <= 160; width += width < 20 ? 1 : 7) {
+				for (const line of component.render(width)) assert.equal(visibleWidth(line), width, `At ${width}: ${plain(line)}`);
+			}
+		});
+	});
 });
 
 describe("/team", () => {
@@ -1113,8 +1338,12 @@ describe("/team", () => {
 				assert.match(text, focusedMessages, "Expected Up to focus the messages widget again.");
 				assert.doesNotMatch(text, focusedLog);
 
-				component.handleInput?.("\u001b[A");
-				assert.match(component.render(90).join("\n"), focusedMessages, "Expected focus to clamp on the first widget.");
+				for (const reason of ["Expected Up to focus the status widget.", "Expected focus to clamp on the first widget."]) {
+					component.handleInput?.("\u001b[A");
+					text = component.render(90).join("\n");
+					assert.match(text, accentHeading("Status"), reason);
+					assert.doesNotMatch(text, focusedMessages);
+				}
 				close(component);
 			});
 		} finally {
@@ -1272,6 +1501,22 @@ describe("/team", () => {
 				component.handleInput?.("\r");
 				const logText = component.render(90).join("\n");
 				assert.match(logText, new RegExp(`Team: live-team-command-test ${chevron} Log`), "Expected the breadcrumb to match the zoomed log panel.");
+				component.handleInput?.("\u001b");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("a 103-column terminal shows the zoomed Log's whole header while someone works", async () => {
+		const host = new TeamCommandHost();
+		const snapshot = { ...liveSnapshot([logEntry({ sequence: 1, kind: "status" })]), created: new Date(Date.now() - 45 * 60_000).toISOString(), working: { names: ["reviewer"], pulse: "●••" } };
+		try {
+			await host.openSnapshots(() => [snapshot], (component) => {
+				openZoomedLog(component);
+				const header = stripVTControlCharacters(component.render(Math.floor(103 * 0.9))[2]!);
+				assert.match(header, /Created 45m ago · 1 teammate · ●•• 1 working · ↑↓ select · Enter toggle · Esc back/);
 				component.handleInput?.("\u001b");
 				close(component);
 			});

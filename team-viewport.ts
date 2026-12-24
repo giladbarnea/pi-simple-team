@@ -1,6 +1,8 @@
+import { getKeybindings } from "@earendil-works/pi-tui";
+
 export interface ZoomTarget {
 	sequence: number;
-	part: "row" | "input" | "output";
+	part: "row" | "input" | "output" | "sent" | "received" | "brief";
 }
 
 export interface ZoomBlock {
@@ -27,8 +29,22 @@ export class ZoomViewport {
 	private detached = false;
 	selected?: ZoomTarget;
 
+	/** A feed starts at its newest row and follows it. A list starts at its first row. */
+	constructor(private readonly kind: "feed" | "list") {}
+
+	/** Moves the selection or scrolls. Returns false for any other key. */
+	handleInput(data: string): boolean {
+		const keys = getKeybindings();
+		if (keys.matches(data, "tui.select.up")) this.move(-1);
+		else if (keys.matches(data, "tui.select.down")) this.move(1);
+		else if (keys.matches(data, "tui.select.pageUp")) this.page(-1);
+		else if (keys.matches(data, "tui.select.pageDown")) this.page(1);
+		else return false;
+		return true;
+	}
+
 	setBlocks(blocks: ZoomBlock[], height: number): void {
-		const followed = !this.selected || sameTarget(this.selected, this.newest);
+		const followed = this.kind === "feed" && (!this.selected || sameTarget(this.selected, this.newest));
 		const previous = this.blocks.findLast((block) => block.target && block.start <= this.offset);
 		let position = 0;
 		this.blocks = blocks.map((block) => {
@@ -39,7 +55,7 @@ export class ZoomViewport {
 		this.height = height;
 		this.totalHeight = position;
 		this.targets = this.blocks.filter((block) => block.target);
-		const newest = this.targets.findLast((block) => block.target!.part === "row")?.target;
+		const newest = this.kind === "feed" ? this.targets.findLast((block) => block.target!.part === "row")?.target : undefined;
 		const anchor = previous && this.find(previous.target);
 		if (anchor) this.offset += anchor.start - previous.start;
 		else if (previous) this.offset = 0;
@@ -50,7 +66,7 @@ export class ZoomViewport {
 		this.newest = newest;
 		if (!this.find(this.selected)) {
 			const sequence = this.selected?.sequence;
-			this.selected = sequence === undefined ? newest : (
+			this.selected = sequence === undefined ? newest ?? this.targets[0]?.target : (
 				this.targets.find((block) => block.target!.sequence >= sequence) ?? this.targets.at(-1)
 			)?.target;
 		}
@@ -58,7 +74,7 @@ export class ZoomViewport {
 		if (!this.detached) this.reveal();
 	}
 
-	move(delta: number): void {
+	private move(delta: number): void {
 		const current = this.targets.findIndex((block) => sameTarget(this.selected, block.target));
 		const next = Math.max(0, Math.min(this.targets.length - 1, current + delta));
 		this.selected = this.targets[next]?.target;
@@ -72,6 +88,12 @@ export class ZoomViewport {
 		const end = final && final.start + final.height;
 		if (start === undefined || end === undefined || end - start > this.height) return this.reveal(true);
 		this.revealRange(start, end);
+	}
+
+	/** Shows as many of `rows` as fit, counted from the selected target's first row. */
+	revealRows(rows: number): void {
+		const start = this.find(this.selected)!.start;
+		this.revealRange(start, start + Math.min(rows, this.height));
 	}
 
 	reveal(details = false): void {
@@ -92,7 +114,7 @@ export class ZoomViewport {
 		this.detached = !this.atBottom || !sameTarget(this.selected, this.newest);
 	}
 
-	page(direction: number): void {
+	private page(direction: number): void {
 		this.scroll(direction * Math.max(1, this.height - 1));
 	}
 

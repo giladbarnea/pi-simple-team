@@ -1,5 +1,5 @@
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
-import { getKeybindings, Markdown, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
+import { Markdown, sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
 
 import { foldLogEntries, layoutLogRows, logBodyParts, teamMessageHeader, type TeamMessageDetails, type ThemeLike } from "./render.ts";
 import { glyphs } from "./render-support/glyphs.ts";
@@ -40,7 +40,7 @@ interface ZoomLayout {
 	roster: string;
 }
 
-interface ZoomView {
+export interface ZoomView {
 	label: string;
 	title: string;
 	lines: string[];
@@ -60,7 +60,7 @@ export function teamMessage(entry: TeamLogEntry): TeamMessageDetails | undefined
 }
 
 export class TeamZoom {
-	private readonly viewport = new ZoomViewport();
+	private readonly viewport = new ZoomViewport("feed");
 	private readonly openRows = new Map<number, OpenRow>();
 	private feed?: ZoomFeed;
 	private layout?: ZoomLayout;
@@ -80,13 +80,8 @@ export class TeamZoom {
 	}
 
 	handleInput(data: string, confirm: boolean): boolean {
-		const keys = getKeybindings();
-		if (confirm && this.viewport.selected) this.toggle(this.viewport.selected);
-		else if (keys.matches(data, "tui.select.up")) this.viewport.move(-1);
-		else if (keys.matches(data, "tui.select.down")) this.viewport.move(1);
-		else if (keys.matches(data, "tui.select.pageUp")) this.viewport.page(-1);
-		else if (keys.matches(data, "tui.select.pageDown")) this.viewport.page(1);
-		else return false;
+		if (!confirm || !this.viewport.selected) return this.viewport.handleInput(data);
+		this.toggle(this.viewport.selected);
 		return true;
 	}
 
@@ -99,13 +94,13 @@ export class TeamZoom {
 		const position = this.viewport.atBottom ? "latest" : "older";
 		const title = messages ? `Messages · ${count}` : `Log · ${position} ${Math.max(1, lines.length)} rows · ${count} events`;
 		if (!count) lines.push(this.theme.fg("muted", messages ? "No recent messages." : "no matching events"));
-		const hint = count ? "↑↓ select · Enter toggle · PgUp/PgDn · Esc back" : "Enter/Esc back to team view";
+		const hint = count ? "↑↓ select · Enter toggle · Esc back" : "Enter/Esc back to team view";
 		return { label, title, lines, hint };
 	}
 
 	private toggle({ sequence, part }: ZoomTarget): void {
 		let focus: ZoomTarget | undefined;
-		if (part !== "row") {
+		if (part === "input" || part === "output") {
 			const row = this.openRows.get(sequence)!;
 			if (!row.full.delete(part)) row.full.add(part);
 		} else if (!this.openRows.delete(sequence)) focus = this.openRow(sequence);

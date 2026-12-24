@@ -113,6 +113,7 @@ type FakePiInvocation = {
 	args: string[];
 	sessionId: string;
 	sessionFile: string;
+	cwd: string;
 	canManageOwnTeams: boolean;
 	parentSession: [string | undefined, string | undefined];
 };
@@ -151,6 +152,7 @@ fs.appendFileSync(
 		args: process.argv.slice(2),
 		sessionId,
 		sessionFile,
+		cwd: process.cwd(),
 		canManageOwnTeams: process.env.PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS === "1",
 		parentSession: [process.env.PI_SIMPLE_TEAM_PARENT_SESSION_ID, process.env.PI_SIMPLE_TEAM_PARENT_SESSION_FILE],
 	}) + "\n",
@@ -178,6 +180,10 @@ const extensionApi = {
 	appendEntry: () => undefined,
 	// Custom-message work starts without a user-prompt lifecycle hook.
 	sendMessage: (message, options) => {
+		if (message.customType === "pi-simple-team-reattached") {
+			fs.appendFileSync(path.join(root, "notices.jsonl"), JSON.stringify({ member, message: message.content, options }) + "\n");
+			return;
+		}
 		if (options.triggerTurn === false) return;
 		void (async () => {
 			await activityHandlers.get("agent_start")?.({}, extensionContext);
@@ -239,6 +245,8 @@ if (member === "recursive-descendant") {
 }
 if (member === "recursive-slow-stop") {
 	process.on("SIGTERM", () => {
+		// Pi exits at once, without its shutdown handlers, on a second signal, such as a closed terminal's.
+		if (fs.existsSync(path.join(root, "cut-off"))) process.exit(143);
 		void (async () => {
 			for (const handler of sessionShutdownHandlers) {
 				await handler({ type: "session_shutdown", reason: "quit" }, extensionContext);
@@ -260,7 +268,8 @@ if (member === "gated-fail") {
 for (const handler of sessionStartHandlers) {
 	await handler({ type: "session_start", reason: "startup" }, extensionContext);
 }
-if (member === "recursive-slow-stop") {
+fs.appendFileSync(path.join(root, "started.jsonl"), JSON.stringify({ member }) + "\n");
+if (member === "recursive-slow-stop" && sequence === 1) {
 	const spawnTool = registeredTools.get("team_spawn");
 	await spawnTool.execute(
 		"recursive-test-call",
@@ -308,6 +317,8 @@ process.stdin.on("data", (chunk) => {
 		commandQueue = commandQueue.then(() => handleCommand(command));
 	}
 });
+// Like Pi, a teammate whose parent died ends with its input.
+process.stdin.on("end", () => process.exit(0));
 process.stdin.resume();
 `;
 
@@ -838,6 +849,10 @@ test("an overseeing teammate can discover and resume only teams it created", asy
 			assert.doesNotMatch(error.message, /top-main-session|parent-team/, "A managing teammate must not discover another main's registry through import errors.");
 			return true;
 		});
+		const formerTeammate = SessionManager.create(projectDirectory, undefined, { id: "former-source" });
+		formerTeammate.appendCustomEntry("pi-simple-team-teammate", { sessionId: "former-source", parentSessionId: "top-main-session", teamId: "top-main-session-parent-team" });
+		formerTeammate.appendMessage({ role: "user", content: "Removed from another main's team.", timestamp: Date.now() });
+		await assert.rejects(overseer.execute("team_spawn", { teamName: "forbidden-import", startIdle: true, commonPrompt: "Wait.", teammates: [{ name: "imported", systemPrompt: "Wait.", session: "former-source" }] }), /former-source.*outside your management scope\. Ask main to handle this session\.$/);
 		await overseer.execute("team_spawn", { teamName: "owned-team", startIdle: true, commonPrompt: "Owned scope.", teammates: [] });
 		const listed = await overseer.execute("team_list", { includeDormantTeams: true });
 		assert.deepEqual(
@@ -847,7 +862,7 @@ test("an overseeing teammate can discover and resume only teams it created", asy
 		);
 		await assert.rejects(
 			() => overseer.execute("team_resume", { startIdle: true, team: "top-main-session-parent-team" }),
-			/Unknown current-project team/,
+			/Unknown team "top-main-session-parent-team" in project/,
 			"Expected the overseeing teammate to reject its dormant parent team as outside its management scope.",
 		);
 		await assert.rejects(
@@ -1700,6 +1715,60 @@ for (const [shutdownReason, startReason] of [["quit", "startup"], ["reload", "re
 	}, (5 + 1) * fakePiLaunchBudgetMilliseconds);
 }
 
+test("main resumes a team of another project, which runs there and comes back when main restarts, unless main stopped it on purpose", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const origin = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		await origin.start();
+		await startDurableTeams(origin, root);
+		await origin.shutdown("new");
+		const elsewhere = path.join(root, "elsewhere");
+		fs.mkdirSync(elsewhere);
+		const successor = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		await successor.start();
+		await assert.rejects(successor.execute("team_resume", { team: "durable", startIdle: true }), { message: `Unknown team "durable" in project ${JSON.stringify(fs.realpathSync(elsewhere))}. Call team_list with the same projectDirectory and includeDormantTeams: true, then pass a listed teamId or unique teamName in the team parameter.` });
+		const resumed = await successor.execute("team_resume", { team: "durable", projectDirectory, startIdle: true });
+		assert.deepEqual((resumed.details?.teammates as JsonRecord[]).map(({ name, live }) => ({ name, live })), [{ name: "idler", live: true }, { name: "worker", live: true }]);
+		await successor.shutdown("quit");
+
+		const restarted = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		hosts.push(restarted);
+		await restarted.start();
+		assert.deepEqual(restarted.mainMessages, [`${reattachedIntroduction}\nTeam "durable" (team ID: main-restart-durable): idler, worker.`]);
+		assert.deepEqual(readFakePiInvocations(root).slice(-4).map(({ cwd }) => cwd), Array(4).fill(fs.realpathSync(projectDirectory)), "Its teammates keep working in their own project.");
+		await restarted.execute("team_shutdown", { team: "durable" });
+		await restarted.shutdown("quit");
+		const invocationsBefore = readFakePiInvocations(root).length;
+
+		const last = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		hosts.push(last);
+		await last.start();
+		assert.deepEqual([readFakePiInvocations(root).length, last.mainMessages], [invocationsBefore, []]);
+	});
+}, (7 + 1) * fakePiLaunchBudgetMilliseconds);
+
+test("main starts and says why when the project folder of a team it ran is gone, and still brings back its other team", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const origin = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		await origin.start();
+		await startDurableTeams(origin, root);
+		await origin.shutdown("new");
+		const elsewhere = path.join(root, "elsewhere");
+		fs.mkdirSync(elsewhere);
+		const successor = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		await successor.start();
+		await successor.execute("team_resume", { team: "durable", projectDirectory, startIdle: true });
+		await successor.execute("team_spawn", { teamName: "local", startIdle: true, commonPrompt: "Wait.", teammates: [{ name: "neighbour", systemPrompt: "Wait.", model: "fake/fake-model" }] });
+		await successor.shutdown("quit");
+		const gone = fs.realpathSync(projectDirectory);
+		fs.rmSync(projectDirectory, { recursive: true });
+
+		const restarted = new ExtensionHost(teamExtension, makeContext("successor", elsewhere));
+		hosts.push(restarted);
+		await restarted.start();
+		assert.deepEqual(restarted.mainMessages, [`${reattachedIntroduction}\nTeam "local" (team ID: successor-local): neighbour.\n\nCould not reattach team "durable" (team ID: main-restart-durable): ENOENT: no such file or directory, access '${gone}'. Inspect the blocking state before resuming.`]);
+	});
+}, (7 + 1) * fakePiLaunchBudgetMilliseconds);
+
 test("after main's process dies without shutting down, its next start reattaches the teammates that were running, except Herdr pane teammates", async () => {
 	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
 		const first = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
@@ -1728,6 +1797,30 @@ test("after main's process dies without shutting down, its next start reattaches
 		]);
 	});
 }, (4 + 1) * fakePiLaunchBudgetMilliseconds);
+
+test("team_list calls no teammate live once the process that ran its team is gone", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const owner = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		hosts.push(owner);
+		await owner.start();
+		await startDurableTeams(owner, root);
+		const observer = new ExtensionHost(teamExtension, makeContext("main-observer", projectDirectory));
+		hosts.push(observer);
+		await observer.start();
+		const registryPrefix = path.join(root, "agent", "pi-simple-team", "teams-v2", encodeURIComponent("main-restart-durable"));
+		const liveManifest = fs.readFileSync(`${registryPrefix}.json`, "utf8");
+		const liveLease = JSON.parse(fs.readFileSync(`${registryPrefix}.lease`, "utf8")) as JsonRecord;
+		assert.ok((JSON.parse(liveManifest) as { members: JsonRecord[] }).members.every((member) => member.live), "The saved file must call both teammates live.");
+		await owner.execute("team_shutdown", { team: "durable" });
+		fs.writeFileSync(`${registryPrefix}.json`, liveManifest);
+		fs.writeFileSync(`${registryPrefix}.lease`, JSON.stringify({ ...liveLease, processId: 2_147_483_647 }));
+		const listed = await observer.execute("team_list", {});
+		assert.deepEqual((listedTeam(listed, "main-restart-durable")?.teammates as JsonRecord[]).map(({ name, live, active }) => ({ name, live, active })), [
+			{ name: "idler", live: false, active: false },
+			{ name: "worker", live: false, active: false },
+		]);
+	});
+}, (3 + 1) * fakePiLaunchBudgetMilliseconds);
 
 for (const ending of ["quit", "crash"] as const) {
 	test(`after a ${ending}, the main that was running a team reattaches it, not the main that created it and stopped it`, async () => {
@@ -1765,6 +1858,149 @@ for (const ending of ["quit", "crash"] as const) {
 			assert.deepEqual(successorAgain.mainMessages, [`${reattachedIntroduction}\nTeam "handed" (team ID: main-creator-handed): keeper.`]);
 		});
 	});
+}
+
+/** Main runs "recursive-slow-stop", which manages its own team of "recursive-descendant". Both have saved conversations. */
+async function startManagedTeam(host: ExtensionHost, root: string): Promise<{ managerFile: string; descendantFile: string }> {
+	await host.execute("team_spawn", { teamName: "managed", startIdle: true, commonPrompt: "Manage.", teammates: [{ name: "recursive-slow-stop", systemPrompt: "Manage.", model: "fake/fake-model", canManageOwnTeams: true }] });
+	await waitForFile(path.join(root, "descendant-ready"), 1);
+	const sessionFile = (member: string) => readFakePiInvocations(root).find((invocation) => invocation.member === member)!.sessionFile;
+	for (const member of ["recursive-slow-stop", "recursive-descendant"]) fs.writeFileSync(sessionFile(member), `${JSON.stringify({ type: "session" })}\n`);
+	return { managerFile: sessionFile("recursive-slow-stop"), descendantFile: sessionFile("recursive-descendant") };
+}
+
+async function waitForFile(file: string, lineCount: number): Promise<string[]> {
+	const deadline = Date.now() + 10_000;
+	while (true) {
+		const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : [];
+		if (lines.length >= lineCount) return lines;
+		if (Date.now() > deadline) throw new Error(`Expected ${lineCount} lines in ${path.basename(file)}. Got: ${JSON.stringify(lines)}`);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
+
+for (const [ending, cutOff] of [["stops in order", false], ["is cut off before it can stop its team", true]] as const) {
+	test(`when main restarts and a managing teammate ${ending}, it gets its own team back, and is told as main is (issue 110)`, async () => {
+		await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+			const first = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+			await first.start();
+			const { managerFile, descendantFile } = await startManagedTeam(first, root);
+			const invocationsBefore = readFakePiInvocations(root).length;
+			if (cutOff) fs.writeFileSync(path.join(root, "cut-off"), "");
+			await first.shutdown("quit");
+			fs.rmSync(path.join(root, "cut-off"), { force: true });
+
+			const second = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+			hosts.push(second);
+			await second.start();
+			const [notice, ...more] = (await waitForFile(path.join(root, "notices.jsonl"), 1)).map((line) => JSON.parse(line) as FakePiTurn);
+			assert.deepEqual(readFakePiInvocations(root).slice(invocationsBefore).map((invocation) => [invocation.member, invocation.args.slice(0, 4)]), [
+				["recursive-slow-stop", ["--mode", "rpc", "--session", managerFile]],
+				["recursive-descendant", ["--mode", "rpc", "--session", descendantFile]],
+			], "The managing teammate and its own teammate each continue in their own conversations.");
+			assert.deepEqual(notice, { member: "recursive-slow-stop", options: { triggerTurn: false }, message: `${reattachedIntroduction}\nTeam "descendant-team" (team ID: recursive-slow-stop-1-descendant-team): recursive-descendant.` });
+			assert.deepEqual(more, [], "The managing teammate is told once.");
+			assert.deepEqual(second.mainMessages, [`${reattachedIntroduction}\nTeam "managed" (team ID: main-restart-managed): recursive-slow-stop.`], "Main hears about its own team, as before.");
+			assert.equal(listedMember(await second.execute("team_list", {}), "recursive-slow-stop-1-descendant-team", "recursive-descendant")?.live, true);
+			assert.equal(readFakePiTurns(root).length, 0, "Reattaching starts no turn.");
+		});
+	}, (4 + 1) * fakePiLaunchBudgetMilliseconds);
+}
+
+test("a team_resume that comes while a restart is still reattaching the team is refused, and the team still comes back", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const gate = path.join(root, "gated-worker.open");
+		fs.writeFileSync(gate, "");
+		const first = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		await first.start();
+		await first.execute("team_spawn", { teamName: "gated", startIdle: true, commonPrompt: "Wait.", teammates: [{ name: "gated-worker", systemPrompt: "Wait.", model: "fake/fake-model" }] });
+		await first.shutdown("quit");
+		fs.rmSync(gate);
+		fs.rmSync(path.join(root, "invocations.jsonl"));
+
+		const second = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		hosts.push(second);
+		const started = second.start();
+		await waitForFakePiInvocation(root, "gated-worker");
+		await assert.rejects(second.execute("team_resume", { team: "gated", startIdle: true }), /Teammate "gated-worker" has a resume in progress\. Retry after it finishes\./);
+		fs.writeFileSync(gate, "");
+		await started;
+		assert.equal(listedMember(await second.execute("team_list", {}), "main-restart-gated", "gated-worker")?.live, true);
+		assert.equal(readFakePiInvocations(root).length, 1, "One process per conversation.");
+	});
+}, (2 + 1) * fakePiLaunchBudgetMilliseconds);
+
+for (const stop of ["main's team_shutdown", "main's quit"] as const) {
+	test(`opening a managing teammate's conversation on its own after ${stop} starts none of its teams`, async () => {
+		await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+			const first = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+			await first.start();
+			await startManagedTeam(first, root);
+			if (stop === "main's team_shutdown") await first.execute("team_shutdown", { team: "managed" });
+			await first.shutdown("quit");
+			const invocationsBefore = readFakePiInvocations(root).length;
+
+			for (const reason of ["startup", "reload"]) {
+				const alone = new ExtensionHost(teamExtension, makeContext("recursive-slow-stop-1", projectDirectory));
+				await alone.start(reason);
+				assert.equal(readFakePiInvocations(root).length, invocationsBefore, `Nobody starts when the conversation is opened (${reason}).`);
+				assert.deepEqual(alone.mainMessages, []);
+				await alone.shutdown("quit");
+			}
+
+			const second = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+			hosts.push(second);
+			await second.start();
+			if (stop === "main's quit") await waitForFile(path.join(root, "notices.jsonl"), 1);
+			assert.deepEqual(readFakePiInvocations(root).slice(invocationsBefore).map((invocation) => invocation.member), stop === "main's quit" ? ["recursive-slow-stop", "recursive-descendant"] : [], "Main's restart still brings back exactly what its own quit stopped.");
+		});
+	}, (4 + 1) * fakePiLaunchBudgetMilliseconds);
+}
+
+test("a team that is resumed by hand while an earlier one is still coming back is not reported as failed", async () => {
+	await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+		const gate = path.join(root, "gated-worker.open");
+		fs.writeFileSync(gate, "");
+		const first = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		await first.start();
+		for (const [teamName, name] of [["a-first", "gated-worker"], ["b-second", "idler"]]) await first.execute("team_spawn", { teamName, startIdle: true, commonPrompt: "Wait.", teammates: [{ name, systemPrompt: "Wait.", model: "fake/fake-model" }] });
+		await first.shutdown("quit");
+		fs.rmSync(gate);
+		fs.rmSync(path.join(root, "invocations.jsonl"));
+
+		const second = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+		hosts.push(second);
+		const started = second.start();
+		await waitForFakePiInvocation(root, "gated-worker");
+		await second.execute("team_resume", { team: "b-second", startIdle: true });
+		fs.writeFileSync(gate, "");
+		await started;
+		assert.deepEqual(second.mainMessages, [`${reattachedIntroduction}\nTeam "a-first" (team ID: main-restart-a-first): gated-worker.`]);
+		assert.deepEqual(readFakePiInvocations(root).map((invocation) => invocation.member), ["gated-worker", "idler"], "One process per conversation.");
+	});
+}, (4 + 1) * fakePiLaunchBudgetMilliseconds);
+
+for (const cutOff of [false, true]) {
+	test(`stopping and resuming a managing teammate on purpose leaves its own team stopped, also after a later restart of main${cutOff ? ", when the stop cut it off" : ""}`, async () => {
+		await withDurableRegistry(async (root, projectDirectory, teamExtension, hosts) => {
+			const first = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+			await first.start();
+			await startManagedTeam(first, root);
+			if (cutOff) fs.writeFileSync(path.join(root, "cut-off"), "");
+			await first.execute("team_shutdown", { team: "managed" });
+			fs.rmSync(path.join(root, "cut-off"), { force: true });
+			await first.execute("team_resume", { team: "managed", startIdle: true });
+			await waitForFile(path.join(root, "started.jsonl"), 3);
+			await first.shutdown("quit");
+			const second = new ExtensionHost(teamExtension, makeContext("main-restart", projectDirectory));
+			hosts.push(second);
+			await second.start();
+			await waitForFile(path.join(root, "started.jsonl"), 4);
+			assert.deepEqual(readFakePiInvocations(root).map((invocation) => invocation.member), ["recursive-slow-stop", "recursive-descendant", "recursive-slow-stop", "recursive-slow-stop"], "Only the managing teammate starts again.");
+			assert.equal(fs.existsSync(path.join(root, "notices.jsonl")), false, "It is told nothing.");
+			assert.equal(listedTeam(await second.execute("team_list", { includeDormantTeams: true }), "recursive-slow-stop-1-descendant-team")?.state, "dormant");
+		});
+	}, (4 + 1) * fakePiLaunchBudgetMilliseconds);
 }
 
 test("switching main's process to another session releases its teams, so a later start reattaches nothing", async () => {

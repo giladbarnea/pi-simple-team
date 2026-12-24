@@ -18,6 +18,7 @@ import {
 } from "./render.ts";
 import { glyphs } from "./render-support/glyphs.ts";
 import { limitMessageRows, messageBodyLines, PreviewMarkdown, type MessageLine } from "./team-preview.ts";
+import { StatusZoom, type TeammateDossier } from "./team-zoom-status.ts";
 import { TeamZoom, MESSAGE_LOG_KINDS, teamMessage } from "./team-zoom.ts";
 import type { TeamLogEntry, TeamLogKind } from "./teamlog.ts";
 
@@ -27,6 +28,7 @@ export interface TeamSnapshot {
 	roster: string[];
 	statuses: Record<string, TeamStatusView>;
 	teammates: Record<string, TeammateView>;
+	dossiers: Record<string, TeammateDossier>;
 	log: TeamLogEntry[];
 	/** The working teammates' names, in roster order, and the shared editor pulse frame. Absent while nobody works. */
 	working?: { names: string[]; pulse: string };
@@ -61,7 +63,9 @@ interface PickerLayout {
 	totalRows: number;
 }
 
-type ZoomableWidget = "messages" | "log";
+/** Top to bottom on the dashboard. */
+const ZOOMABLE_WIDGETS = ["status", "messages", "log"] as const;
+type ZoomableWidget = (typeof ZOOMABLE_WIDGETS)[number];
 
 interface WidgetView {
 	title: string;
@@ -139,7 +143,7 @@ class TeamOverviewOverlay implements Component {
 	private pickerLayout?: PickerLayout;
 	private selectedTeamName?: string;
 	private focusedWidget: ZoomableWidget = "messages";
-	private zoomed?: TeamZoom;
+	private zoomed?: TeamZoom | StatusZoom;
 	private lastFrame?: { team: TeamSnapshot; width: number; height: number };
 	private refreshTimer?: ReturnType<typeof setInterval>;
 	private closed = false;
@@ -169,13 +173,18 @@ class TeamOverviewOverlay implements Component {
 			if (confirm && !this.zoomed.hasSelection) this.zoomed = undefined;
 			else if (!this.zoomed.handleInput(data, confirm)) return;
 		} else if (confirm) {
-			this.zoomed = new TeamZoom(this.focusedWidget, this.theme, this.previews);
+			this.zoomed = this.focusedWidget === "status" ? new StatusZoom(this.theme, this.previews) : new TeamZoom(this.focusedWidget, this.theme, this.previews);
 			const frame = this.lastFrame;
 			if (frame?.team.name === this.selectedTeamName) this.zoom(frame.team, this.zoomed, frame.width, frame.height);
-		} else if (keybindings.matches(data, "tui.select.up")) this.focusedWidget = "messages";
-		else if (keybindings.matches(data, "tui.select.down")) this.focusedWidget = "log";
+		} else if (keybindings.matches(data, "tui.select.up")) this.moveFocus(-1);
+		else if (keybindings.matches(data, "tui.select.down")) this.moveFocus(1);
 		else return;
 		this.tui.requestRender();
+	}
+
+	private moveFocus(delta: number): void {
+		const index = ZOOMABLE_WIDGETS.indexOf(this.focusedWidget) + delta;
+		this.focusedWidget = ZOOMABLE_WIDGETS[Math.max(0, Math.min(ZOOMABLE_WIDGETS.length - 1, index))]!;
 	}
 
 	/** Up and Down wrap around the teams, as SelectList did. */
@@ -371,14 +380,14 @@ class TeamOverviewOverlay implements Component {
 
 		const content = [
 			...this.headerRegion(team, "↑↓ widget · Enter zoom · Esc close", contentWidth, headerHeight),
-			...this.region(`Status · latest ${statuses.length} of ${Object.keys(team.statuses).length}`, statusLines, contentWidth, statusHeight),
+			...this.region(`Status · latest ${statuses.length} of ${Object.keys(team.statuses).length}`, statusLines, contentWidth, statusHeight, this.focusedWidget === "status"),
 			...this.region(messages.title, messages.lines, contentWidth, messageHeight, this.focusedWidget === "messages"),
 			...this.region(log.title, log.lines, contentWidth, logHeight, this.focusedWidget === "log"),
 		];
 		return this.frame(content, width, height);
 	}
 
-	private zoom(team: TeamSnapshot, zoom: TeamZoom, width: number, height: number): string[] {
+	private zoom(team: TeamSnapshot, zoom: TeamZoom | StatusZoom, width: number, height: number): string[] {
 		const contentWidth = Math.max(1, width - 2);
 		const contentHeight = Math.max(1, height - 2);
 		const headerHeight = Math.min(3, Math.max(1, contentHeight - 3));

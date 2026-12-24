@@ -15,9 +15,9 @@ type RegisteredTool = { name: string; parameters: object; execute: (id: string, 
 type Member = { name: string; teammateId: string; sessionFile: string; model: string; thinking: string; live: boolean; active: boolean; contextRestored?: boolean };
 type ModelRequest = { model: string; reasoning_effort?: string; messages: unknown[] };
 
-async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, directory: string) => Promise<void>): Promise<void> {
+async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, directory: string) => Promise<void>, herdr = false): Promise<void> {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-attachment-"));
-	const main = await startMain(directory);
+	const main = await startMain(directory, herdr);
 	try {
 		await run(main, directory);
 	} finally {
@@ -26,7 +26,7 @@ async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, direc
 	}
 }
 
-async function startMain(directory: string) {
+async function startMain(directory: string, herdr = false) {
 	const agentDirectory = path.join(directory, "agent");
 	const projectDirectory = path.join(directory, "workspace", "project");
 	fs.mkdirSync(agentDirectory);
@@ -47,8 +47,16 @@ async function startMain(directory: string) {
 	assert.ok(executable, "Run attachment tests with a pinned Pi on PATH.");
 	const launcher = path.join(directory, "pi-launcher");
 	const launches = path.join(directory, "pi-launches");
-	fs.writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$$" >> '${launches.replaceAll("'", "'\\''")}'\nexec '${executable.replaceAll("'", "'\\''")}' --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
-	const restore = useEnvironment({ PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" });
+	fs.writeFileSync(launcher, `#!/bin/sh\nprintf '%s\\n' "$$" >> '${launches.replaceAll("'", "'\\''")}'\nif [ -n "$PI_TEST_PANE_PID_FILE" ]; then printf '%s' "$$" > "$PI_TEST_PANE_PID_FILE"; fi\nexec '${executable.replaceAll("'", "'\\''")}' --no-skills --no-context-files "$@"\n`, { mode: 0o755 });
+	const commands = path.join(directory, "bin");
+	const paneState = path.join(directory, "panes");
+	for (const created of [commands, paneState]) fs.mkdirSync(created);
+	fs.copyFileSync(path.join(import.meta.dir, "pty-herdr.cjs"), path.join(commands, "herdr"));
+	fs.chmodSync(path.join(commands, "herdr"), 0o755);
+	const restore = useEnvironment({
+		PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1",
+		...(herdr ? { PATH: `${commands}${path.delimiter}${process.env.PATH}`, HERDR_TAB_ID: "test-tab", HERDR_PANE_ID: "main-pane", PI_TEST_PANE_STATE: paneState } : {}),
+	});
 	const tools = new Map<string, RegisteredTool>();
 	const handlers = new Map<string, Array<(event: JsonRecord, context: ExtensionContext) => Promise<void>>>();
 	const context = {
@@ -69,10 +77,10 @@ async function startMain(directory: string) {
 		for (const handler of handlers.get(event) ?? []) await handler(payload, context);
 	};
 	await emit("session_start", { reason: "startup" });
-	const execute = async (name: string, params: JsonRecord): Promise<ToolResult> => {
+	const execute = async (name: string, params: JsonRecord, signal = new AbortController().signal): Promise<ToolResult> => {
 		const tool = tools.get(name)!;
 		validateToolArguments(tool as Parameters<typeof validateToolArguments>[0], { type: "toolCall", id: name, name, arguments: params });
-		return tool.execute(name, params, new AbortController().signal, undefined, context);
+		return tool.execute(name, params, signal, undefined, context);
 	};
 	return {
 		projectDirectory, agentDirectory, requests, notices, tools, execute, emit,
@@ -218,12 +226,13 @@ for (const operation of ["spawn", "add"] as const) attachmentTest(`a registered 
 	});
 }, 20000);
 
-attachmentTest("self, fork conflicts, foreign projects and invalid files refuse with their current place before startup", async () => {
+attachmentTest("self, fork conflicts, unavailable projects and invalid files refuse with their current place before startup", async () => {
 	await withMain(async (main, directory) => {
 		const ordinary = ordinarySession(main.projectDirectory, "ordinary-conflict");
 		const foreignProject = path.join(directory, "foreign");
 		fs.mkdirSync(foreignProject);
 		const foreign = ordinarySession(foreignProject, "foreign-session");
+		fs.rmdirSync(foreignProject);
 		const empty = path.join(directory, "empty.jsonl");
 		const invalid = path.join(directory, "invalid.jsonl");
 		fs.writeFileSync(empty, "");
@@ -231,7 +240,7 @@ attachmentTest("self, fork conflicts, foreign projects and invalid files refuse 
 		for (const [session, extra, expected] of [
 			["attachment-main", {}, /attachment-main.*(current|main|own)/i],
 			[ordinary.getSessionId(), { forkContext: true }, /session.*forkContext/],
-			[foreign.getSessionFile(), {}, /foreign-session.*belongs to project.*foreign/],
+			[foreign.getSessionFile(), {}, /foreign-session.*cannot run in its saved project .*foreign: the directory is unavailable\./],
 			[empty, {}, /empty.jsonl.*(header|empty|valid)/],
 			[invalid, {}, /invalid.jsonl.*(JSON|valid)/],
 			[path.join(directory, "missing.jsonl"), {}, /missing.jsonl/],
@@ -285,7 +294,7 @@ for (const operation of ["spawn", "add"] as const) for (const source of ["saved 
 			{ name: "sibling", systemPrompt: "Wait.", session: "unused-sibling" },
 			{ name: "historian", systemPrompt: "Continue the saved conversation.", session: foreign.getSessionId() },
 		];
-		const reason = source === "unreadable candidate" || source === "invalid cwd in renamed file" ? "could not check whether that exact ID already exists. No new session was created." : "that exact ID exists in another project. No new session was created. Cross-project attachment is not supported yet.";
+		const reason = source === "unreadable candidate" || source === "invalid cwd in renamed file" ? "could not check whether that exact ID already exists. No new session was created." : "that exact ID exists in another project. No new session was created. Pass the absolute JSONL path of the stopped session to attach it.";
 		for (const startIdle of [true, false]) {
 			const attempt = operation === "spawn" ? main.spawn(teammates, "imported", startIdle) : main.execute("team_add_teammates", { team: "imported", startIdle, teammates });
 			await assert.rejects(attempt, { message: `Cannot attach session foreign-only in project ${main.projectDirectory}: ${reason}` });
@@ -324,20 +333,130 @@ attachmentTest("an uncertain pending import survives expiry and refuses explicit
 	});
 }, 20000);
 
-attachmentTest("retained and former team ownership refusals name the session, team and main", async () => {
+/** Runs a team until each teammate has a saved conversation, then stops it. */
+async function stoppedTeam(main: Awaited<ReturnType<typeof startMain>>, teamName: string, names: string[]): Promise<Member[]> {
+	const before = main.requests.length;
+	const { details } = await main.spawn(names.map((name) => ({ name, systemPrompt: `Remember that ${name}'s secret is violet-${name}.`, model: "local/a" })), teamName, false);
+	const members = details.teammates as Member[];
+	await main.waitFor(() => main.requests.length === before + names.length && members.every(({ sessionFile }) => fs.existsSync(sessionFile)));
+	await main.waitFor(async () => (await listedMembers(main, teamName)).every(({ active }) => !active));
+	await main.execute("team_shutdown", { team: teamName });
+	return members;
+}
+
+const listedMembers = async (main: Awaited<ReturnType<typeof startMain>>, team: string): Promise<Member[]> =>
+	((await main.execute("team_list", { team })).details.teams as Array<{ teammates: Member[] }>)[0].teammates;
+
+for (const operation of ["spawn", "add"] as const) attachmentTest(`${operation} moves a stopped team's teammate with its conversation itself, and the old team works on without it`, async () => {
 	await withMain(async (main) => {
-		const session = ordinarySession(main.projectDirectory, "ordinary-owned");
-		await main.spawn([{ name: "historian", systemPrompt: "Wait.", session: session.getSessionId() }], "original");
-		await main.execute("team_shutdown", { team: "original" });
-		const bytes = fs.readFileSync(session.getSessionFile()!);
-		const refused = async (): Promise<void> => assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: session.getSessionId() }], "destination"), (error: Error) => {
-			for (const fact of ["ordinary-owned", "attachment-main-original", "attachment-main"]) assert.ok(error.message.includes(fact), error.message);
-			return true;
-		});
-		await refused();
-		fs.rmSync(path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json"));
-		await refused();
-		assert.deepEqual(fs.readFileSync(session.getSessionFile()!), bytes);
+		const [mover, stayer] = await stoppedTeam(main, "original", ["mover", "stayer"]);
+		const conversation = fs.readFileSync(mover.sessionFile);
+		if (operation === "add") await main.spawn([], "destination");
+		const teammates = [{ name: "moved", systemPrompt: "Use what you know.", session: mover.teammateId }];
+		const { details } = operation === "spawn" ? await main.spawn(teammates, "destination") : await main.execute("team_add_teammates", { team: "destination", startIdle: true, teammates });
+		assert.equal(details.teamId, "attachment-main-destination", "The result names the teammate's new team.");
+		assert.deepEqual((details.teammates as Member[]).map(({ name, teammateId, sessionFile, contextRestored }) => ({ name, teammateId, sessionFile, contextRestored })), [{ name: "moved", teammateId: mover.teammateId, sessionFile: fs.realpathSync(mover.sessionFile), contextRestored: true }]);
+		assert.deepEqual(fs.readFileSync(mover.sessionFile).subarray(0, conversation.length), conversation, "The move continues the same file.");
+
+		const before = main.requests.length;
+		await main.execute("team_send_message", { targets: ["moved"], message: "What is your secret?" });
+		await main.waitFor(() => main.requests.length === before + 1);
+		assert.match(JSON.stringify(main.requests.at(-1)!.messages), /violet-mover[\s\S]*Use what you know\.[\s\S]*What is your secret/);
+
+		assert.deepEqual((await listedMembers(main, "original")).map(({ name }) => name), ["stayer"]);
+		const resumed = await main.execute("team_resume", { team: "original", startIdle: true });
+		assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, live }) => ({ name, teammateId, live })), [{ name: "stayer", teammateId: stayer.teammateId, live: true }]);
+		await assert.rejects(main.execute("team_resume", { team: "original", teammates: ["mover"] }), /Unknown target "mover"/);
+	});
+}, 20000);
+
+attachmentTest("a move takes the teammate off the list that main's restart brings back, and keeps the rest of that list", async () => {
+	await withMain(async (main) => {
+		const [mover] = await stoppedTeam(main, "original", ["mover", "stayer"]);
+		const file = path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json");
+		const saved = () => JSON.parse(fs.readFileSync(file, "utf8")) as JsonRecord;
+		// As a managing teammate's Pi leaves its team when main quits.
+		fs.writeFileSync(file, JSON.stringify({ ...saved(), interrupted: { byTeammate: true, mainSessionId: "manager", teammates: ["mover", "stayer"], working: ["mover", "stayer"] } }));
+		await main.spawn([{ name: "moved", systemPrompt: "Wait.", session: mover.teammateId }], "destination");
+		assert.deepEqual(saved().interrupted, { byTeammate: true, mainSessionId: "manager", teammates: ["stayer"], working: ["stayer"] });
+	});
+}, 20000);
+
+for (const left of ["was removed from its team", "outlived its expired team"] as const) attachmentTest(`a teammate that ${left} joins another team`, async () => {
+	await withMain(async (main) => {
+		const [member] = await stoppedTeam(main, "original", ["mover"]);
+		if (left === "was removed from its team") await main.execute("team_remove_teammates", { team: "original", teammates: ["mover"] });
+		else fs.rmSync(path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json"));
+		const { details } = await main.spawn([{ name: "moved", systemPrompt: "Use what you know.", session: member.teammateId }], "destination");
+		assert.deepEqual((details.teammates as Member[]).map(({ teammateId, contextRestored }) => ({ teammateId, contextRestored })), [{ teammateId: member.teammateId, contextRestored: true }]);
+	});
+}, 20000);
+
+attachmentTest("a running team keeps its teammate", async () => {
+	await withMain(async (main) => {
+		const { details } = await main.spawn([{ name: "mover", systemPrompt: "Wait.", model: "local/a", session: ordinarySession(main.projectDirectory, "ordinary-running").getSessionId() }], "original");
+		await assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: "ordinary-running" }], "destination"), /^Error: Team attachment-main-original is already owned by main session attachment-main$/);
+		assert.deepEqual((await listedMembers(main, "original")).map(({ name, live }) => ({ name, live })), [{ name: "mover", live: true }]);
+		assert.equal(details.teamId, "attachment-main-original");
+	});
+}, 20000);
+
+attachmentTest("a teammate that cannot start in its new team stays in the old one", async () => {
+	await withMain(async (main, directory) => {
+		const [member] = await stoppedTeam(main, "original", ["mover"]);
+		const extension = path.join(directory, "fail.ts");
+		fs.writeFileSync(extension, "export default function () { process.exit(1); }");
+		await assert.rejects(main.spawn([{ name: "moved", systemPrompt: "Wait.", session: member.teammateId, model: "local/b", thinking: "low", extensionPaths: [extension] }], "destination"), /moved exited/);
+		const resumed = await main.execute("team_resume", { team: "original", startIdle: true });
+		assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, model, thinking, live }) => ({ name, teammateId, model, thinking, live })), [{ name: "mover", teammateId: member.teammateId, model: "local/a", thinking: "xhigh", live: true }], "It stays with the settings it had.");
+	});
+}, 20000);
+
+for (const operation of ["spawn", "add"] as const) attachmentTest.skipIf(process.platform !== "linux")(`${operation} cancelled while the second of two moves starts in its pane leaves each teammate resumable on one team`, async () => {
+	await withMain(async (main, directory) => {
+		const [ready, slow] = await stoppedTeam(main, "original", ["ready", "slow"]);
+		const started = path.join(directory, "slow-started");
+		const extension = path.join(directory, "slow.ts");
+		fs.writeFileSync(extension, `import fs from 'node:fs'; export default async function () { fs.writeFileSync(${JSON.stringify(started)}, ""); await new Promise(resolve => setTimeout(resolve, 60000)); }`);
+		if (operation === "add") await main.spawn([], "destination");
+		const teammates = [ready, slow].map(({ name, teammateId }) => ({ name, systemPrompt: "Wait.", session: teammateId, showOnHerdrPane: true, ...(name === "slow" ? { extensionPaths: [extension] } : {}) }));
+		const escape = new AbortController();
+		const move = operation === "spawn" ? main.execute("team_spawn", { teamName: "destination", commonPrompt: "Wait.", startIdle: true, teammates }, escape.signal) : main.execute("team_add_teammates", { team: "destination", startIdle: true, teammates }, escape.signal);
+		const cancelled = assert.rejects(move);
+		await main.waitFor(() => fs.existsSync(started));
+		escape.abort();
+		await cancelled;
+		for (const [team, name, teammateId] of [["original", "slow", slow.teammateId], ["destination", "ready", ready.teammateId]]) {
+			assert.deepEqual((await listedMembers(main, team)).map(({ name, live }) => ({ name, live })), [{ name, live: false }]);
+			const resumed = await main.execute("team_resume", { team, startIdle: true });
+			assert.deepEqual((resumed.details.teammates as Member[]).map(({ name, teammateId, live }) => ({ name, teammateId, live })), [{ name, teammateId, live: true }]);
+		}
+	}, true);
+}, 30000);
+
+attachmentTest("a move out of an expired team succeeds when another Pi deletes that team's file meanwhile", async () => {
+	await withMain(async (main, directory) => {
+		const [member] = await stoppedTeam(main, "original", ["mover"]);
+		const extension = path.join(directory, "expire.ts");
+		fs.writeFileSync(extension, `import fs from 'node:fs'; export default function () { fs.rmSync(${JSON.stringify(path.join(main.agentDirectory, "pi-simple-team", "teams-v2", "attachment-main-original.json"))}); }`);
+		const { details } = await main.spawn([{ name: "moved", systemPrompt: "Wait.", session: member.teammateId, extensionPaths: [extension] }], "destination");
+		assert.deepEqual((details.teammates as Member[]).map(({ teammateId, live }) => ({ teammateId, live })), [{ teammateId: member.teammateId, live: true }]);
+	});
+}, 20000);
+
+attachmentTest("a conversation of another project joins by its path and keeps running in that project", async () => {
+	await withMain(async (main, directory) => {
+		const foreignProject = path.join(directory, "foreign");
+		fs.mkdirSync(foreignProject);
+		const foreign = ordinarySession(foreignProject, "foreign-session");
+		const workplace = path.join(directory, "workplace");
+		const extension = path.join(directory, "workplace.ts");
+		fs.writeFileSync(extension, `import fs from 'node:fs'; export default function (pi) { pi.on("session_start", (_event, context) => fs.writeFileSync(${JSON.stringify(workplace)}, context.cwd)); }`);
+		const { details } = await main.spawn([{ name: "visitor", systemPrompt: "Use what you know.", session: foreign.getSessionFile(), extensionPaths: [extension] }], "destination", false);
+		assert.deepEqual((details.teammates as Member[]).map(({ teammateId, sessionFile }) => ({ teammateId, sessionFile })), [{ teammateId: "foreign-session", sessionFile: fs.realpathSync(foreign.getSessionFile()!) }]);
+		await main.waitFor(() => main.requests.length === 1);
+		assert.match(JSON.stringify(main.requests[0].messages), /violet telescope/);
+		assert.equal(fs.readFileSync(workplace, "utf8"), foreignProject);
 	});
 }, 20000);
 
@@ -352,7 +471,7 @@ attachmentTest("two overlapping ID/path imports reserve once before either child
 		const outcome = first.then((value) => ({ value }), (error: Error) => ({ error }));
 		try {
 			await main.waitFor(() => fs.existsSync(started));
-			await assert.rejects(main.spawn([{ name: "loser", systemPrompt: "Wait.", session: session.getSessionFile() }], "second"), /ordinary-race[\s\S]*(reserved|pending|listed)[\s\S]*attachment-main-first/i);
+			await assert.rejects(main.spawn([{ name: "loser", systemPrompt: "Wait.", session: session.getSessionFile() }], "second"), /ordinary-race[\s\S]*reserved \(import pending\) in team attachment-main-first,.*\. Use team_resume for registered teammates\.$/);
 			const worker = Bun.spawn([process.execPath, path.join(import.meta.dir, "session-attachment-worker.ts"), main.projectDirectory, session.getSessionFile()!, path.join(directory, "pi-launcher")], { env: process.env, stdout: "pipe", stderr: "pipe" });
 			const output = await new Response(worker.stdout).text();
 			const stderr = await new Response(worker.stderr).text();

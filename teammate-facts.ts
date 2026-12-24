@@ -159,7 +159,7 @@ export function inlineFact(theme: FactTheme, key: FactKey, row: FactRow, form: F
 
 /** The cells of every row at one state, padded into aligned columns. Empty columns drop out. */
 function layoutRows(rows: FactRow[], paint: Paint, forms: Record<FactKey, FormOrHidden>): string[] {
-	const columns = FACT_ORDER.map((key) => rows.map((row) => cell(key, forms[key], row, paint))).filter((cells) => cells.some((text) => text.length > 0));
+	const columns = FACT_ORDER.map((key) => rows.map((row) => cell(key, forms[key], row, paint))).filter((cells) => cells.some((text) => visibleWidth(text) > 0));
 	const widths = columns.map((cells) => Math.max(...cells.map((text) => visibleWidth(text))));
 	return rows.map((_row, rowIndex) => columns.map((cells, columnIndex) => padVisible(cells[rowIndex]!, widths[columnIndex]!)).join(COLUMN_GAP).trimEnd());
 }
@@ -169,8 +169,8 @@ export class FactTable {
 	private readonly paint: Paint;
 	private readonly fittedByWidth = new Map<number, string[]>();
 
-	constructor(theme: FactTheme, private readonly rows: FactRow[], roster: string[]) {
-		this.paint = { theme, roster, nameWidth: Math.max(...rows.map((row) => visibleWidth(row.name))) };
+	constructor(theme: FactTheme, private readonly rows: FactRow[], roster: string[], minimumNameWidth = 0) {
+		this.paint = { theme, roster, nameWidth: Math.max(minimumNameWidth, ...rows.map((row) => visibleWidth(row.name))) };
 	}
 
 	/** The row with every fact in its full form. */

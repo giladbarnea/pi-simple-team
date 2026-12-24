@@ -25,7 +25,10 @@ import {
 	reserveSessionImports,
 	discardTeamImportReservation,
 	dormantManifestRetentionMilliseconds,
+	finishMoves,
+	keepInterrupted,
 	listTeamManifests,
+	removeStoppedTeammates,
 	teamManifestExists,
 	readTeamLeaseState,
 	readTeamManifest,
@@ -39,6 +42,7 @@ import { appendTeamLog, filterTeamLog, normalizeChildEvent, pageTeamLog, preview
 import { actorHueToken, clickToggledTeamMessages, renderContextUsageCall, renderContextUsageResult, renderTeamMessage, renderTeamToolCall, renderTeamToolResult, teamMessageKey, type TeammateView, type TeamMessageDetails } from "./render.ts";
 import { offerTeamRows, reattachedMessageType, teamRowRenderers } from "./offered-rows.ts";
 import { openTeamOverview, type TeamSnapshot } from "./team-ui.ts";
+import type { TeammateDossier } from "./team-zoom-status.ts";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { resolveTargets, resolveTeammates, interruptedTeammateIds, findUnknownTarget, unknownTargetMessage, targetDescription, interruptDescription, type DormantTeammateMatch, type SelectableTeam } from "./team-selection.ts";
@@ -111,6 +115,10 @@ interface TeammateState {
 	/** The error status an unconfirmed delivery set. Later work from the teammate replaces it. */
 	unconfirmedDelivery?: TeamStatus;
 	pendingTurnDeliveries: number;
+	/** When this teammate last started or stopped working, for the /team overlay only. */
+	workChangedAt?: number;
+	/** The first log row that can be about this teammate. Earlier ones under its name are about a removed one. */
+	firstLogSequence: number;
 	deliveryQueue: Promise<void>;
 }
 
@@ -135,6 +143,8 @@ interface TeamState {
 	log: TeamLogEntry[];
 	nextLogSequence: number;
 	stopping?: boolean;
+	/** Who was running when this session began to shut down, for its next start to reattach. */
+	interrupted?: TeamManifest["interrupted"];
 	removal?: Promise<void>;
 }
 
@@ -179,6 +189,7 @@ const defaultTeamListLimit = 20;
 interface TeamListCursor {
 	createdAt: string;
 	id: string;
+	projectDirectory: string;
 	includeDormantTeams: boolean;
 }
 
@@ -187,7 +198,7 @@ function newestCreatedFirst(first: { createdAt: string; id: string }, second: { 
 	return second.createdAt.localeCompare(first.createdAt) || second.id.localeCompare(first.id);
 }
 
-/** @example decodeTeamListCursor(encodeTeamListCursor({ createdAt: "t", id: "a", includeDormantTeams: false })).id // "a" */
+/** @example decodeTeamListCursor(encodeTeamListCursor({ createdAt: "t", id: "a", projectDirectory: "/p", includeDormantTeams: false })).id // "a" */
 function encodeTeamListCursor(cursor: TeamListCursor): string {
 	return Buffer.from(JSON.stringify(cursor)).toString("base64url");
 }
@@ -199,7 +210,7 @@ function decodeTeamListCursor(cursor: string): TeamListCursor {
 	} catch {
 		decoded = {};
 	}
-	if (typeof decoded.createdAt !== "string" || typeof decoded.id !== "string" || typeof decoded.includeDormantTeams !== "boolean") throw new Error("Invalid team_list cursor. Pass nextCursor from the previous team_list result.");
+	if (typeof decoded.createdAt !== "string" || typeof decoded.id !== "string" || typeof decoded.projectDirectory !== "string" || typeof decoded.includeDormantTeams !== "boolean") throw new Error("Invalid team_list cursor. Pass nextCursor from the previous team_list result.");
 	return decoded as TeamListCursor;
 }
 
@@ -250,16 +261,18 @@ function lifecycleInstruction(startIdle: boolean): string {
 	return nextAction;
 }
 
-/** A listed team's full records: the saved definitions, with live runtime values for a team this process runs. */
+/** A listed team's full records: the saved definitions, with live runtime values for a team this process runs. Nobody is live in a team whose lease no living process holds, whatever its last process saved. */
 function fullTeamListRow(manifest: TeamManifest): JsonRecord {
 	const liveTeam = teams.get(manifest.id);
+	const leaseState = readTeamLeaseState(manifest.id).state;
 	return {
 		...teamIdentity(manifest),
 		state: manifest.state,
-		leaseState: readTeamLeaseState(manifest.id).state,
+		leaseState,
 		teammates: manifest.members.map(({ sessionMaterialized, ...member }) => {
 			const runtime = liveTeam?.members.get(member.name);
-			return runtime ? teammateRecord(runtime) : member;
+			if (runtime) return teammateRecord(runtime);
+			return leaseState === "claimed" ? member : { ...member, live: false, active: false };
 		}),
 		createdAt: manifest.createdAt,
 		updatedAt: manifest.updatedAt,
@@ -628,6 +641,16 @@ function teammateViews(team: TeamState): Record<string, TeammateView> {
 	}]));
 }
 
+/** What /team's zoomed Status shows beyond the teammate row. It stays in main's process. */
+function teammateDossiers(team: TeamState): Record<string, TeammateDossier> {
+	return Object.fromEntries([...team.members.values()].map((teammate) => [teammate.name, {
+		brief: teammate.prompt,
+		sessionId: teammate.sessionId,
+		workChangedAt: teammate.workChangedAt,
+		firstLogSequence: teammate.firstLogSequence,
+	}]));
+}
+
 /** @example workingTeammates(stoppingTeam) // [] */
 function workingTeammates(team: TeamState): TeammateState[] {
 	return team.stopping ? [] : [...team.members.values()].filter(isWorking);
@@ -641,7 +664,9 @@ function ownedWorkingTeammates(owner: symbol): Array<{ team: string; name: strin
 function changeWorking(team: TeamState, teammate: TeammateState, change: () => void): void {
 	const previous = isWorking(teammate);
 	change();
-	if (previous !== isWorking(teammate)) team.workingChanged();
+	if (previous === isWorking(teammate)) return;
+	teammate.workChangedAt = Date.now();
+	team.workingChanged();
 }
 
 function ownedTeamSnapshots(owner: symbol, pulse: string | undefined): TeamSnapshot[] {
@@ -655,6 +680,7 @@ function ownedTeamSnapshots(owner: symbol, pulse: string | undefined): TeamSnaps
 				roster: [...team.members.keys()],
 				statuses: formatStatus(team),
 				teammates: teammateViews(team),
+				dossiers: teammateDossiers(team),
 				log: [...team.log],
 				working: names.length > 0 && pulse !== undefined ? { names, pulse } : undefined,
 			};
@@ -748,12 +774,13 @@ function createTeammateState(teammateSpec: Teammate, attachment?: ReturnType<typ
 		alive: true,
 		active: false,
 		pendingTurnDeliveries: 0,
+		firstLogSequence: 1,
 		pendingSettingsUpdates: 0,
 		deliveryQueue: Promise.resolve(),
 	};
 }
 
-function childEnvironmentOverrides(team: TeamState, teammate: TeammateState, participants: string[]): Record<string, string> {
+function childEnvironmentOverrides(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions): Record<string, string> {
 	return {
 		PI_SIMPLE_TEAM_CHILD: "1",
 		PI_SIMPLE_TEAM_RUNTIME_PATH: teamLiteExtensionPath,
@@ -765,6 +792,7 @@ function childEnvironmentOverrides(team: TeamState, teammate: TeammateState, par
 		PI_SIMPLE_TEAM_PROCESS: teammate.processRecord!.id,
 		PI_SIMPLE_TEAM_PARTICIPANTS: JSON.stringify(participants),
 		PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS: teammate.canManageOwnTeams ? "1" : "0",
+		PI_SIMPLE_TEAM_REATTACHED: options.reattached ? "1" : "0",
 		...(team.parentSession ? { PI_SIMPLE_TEAM_PARENT_SESSION_ID: team.parentSession.id } : {}),
 		...(team.parentSession?.file ? { PI_SIMPLE_TEAM_PARENT_SESSION_FILE: team.parentSession.file } : {}),
 	};
@@ -791,6 +819,8 @@ interface ChildStartOptions {
 	sessionFile?: string;
 	restoreSettings?: boolean;
 	restartEmpty?: boolean;
+	/** Main's own restart starts the teammate again, so a managing teammate reattaches its teams as main does. */
+	reattached?: boolean;
 	signal?: AbortSignal;
 	/** New settings, recorded once the previous process has ended and before the next one starts. */
 	settings?: TeammateUpdate;
@@ -855,7 +885,7 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 	const proc = childProcess.spawn(executable, [...piArguments, ...args, ...extraArguments], {
 		cwd: team.projectDirectory ?? process.cwd(),
 		stdio: ["pipe", "ignore", "pipe"],
-		env: { ...process.env, ...childEnvironmentOverrides(team, teammate, participants) },
+		env: { ...process.env, ...childEnvironmentOverrides(team, teammate, participants, options) },
 	});
 	const record = teammate.processRecord!;
 	const rejectReady = teammate.rejectReady;
@@ -1024,7 +1054,7 @@ function isLeaseHeldBy(teamId: string, sessionId: string | undefined): boolean {
  */
 function activeManagedTeams(team: TeamState, teammate: TeammateState): TeamManifest[] {
 	if (!teammate.canManageOwnTeams || !team.projectDirectory) return [];
-	return listTeamManifests(team.projectDirectory).manifests.filter((manifest) => manifest.originMainSessionId === teammate.sessionId && manifest.state === "active" && isLeaseHeldBy(manifest.id, teammate.sessionId));
+	return listTeamManifests().manifests.filter((manifest) => manifest.originMainSessionId === teammate.sessionId && manifest.state === "active" && isLeaseHeldBy(manifest.id, teammate.sessionId));
 }
 
 /** The managing teammate's own teammates that are working, as their teams' manifests record them, named for main. */
@@ -1089,7 +1119,7 @@ async function attachHerdrTeammate(
 	options: ChildStartOptions,
 	extraArguments: string[],
 ): Promise<void> {
-	const environment = childEnvironmentOverrides(team, teammate, participants);
+	const environment = childEnvironmentOverrides(team, teammate, participants, options);
 	const args = ["pane", "split", "--pane", herdrParentPaneId, "--direction", "right", "--no-focus", "--cwd", team.projectDirectory ?? process.cwd()];
 	for (const [name, value] of Object.entries(environment)) {
 		if (value !== undefined) args.push("--env", `${name}=${value}`);
@@ -1160,6 +1190,8 @@ async function startTeammate(
 ): Promise<void> {
 	startOptions.signal?.throwIfAborted();
 	const { args } = checkedPiCliArgs(teammate, startOptions.settings?.piCliArgs ?? teammate.piCliArgs);
+	// Node reports a missing working directory as an event that would end main.
+	if (team.projectDirectory) fs.accessSync(team.projectDirectory, fs.constants.X_OK);
 	// A Pi session has no lock against a second writer, so a restart ends the previous process, or closes its pane, before it starts the next.
 	await stopRpcTeammate(teammate);
 	await closeHerdrPane(teammate);
@@ -1170,6 +1202,7 @@ async function startTeammate(
 		extensionPaths: [...teammate.extensionPaths], piCliArgs: [...teammate.piCliArgs],
 	} : undefined;
 	const reverse: SessionSettings = {};
+	const attached = startOptions.restoreSettings && sessionFile ? SessionManager.open(sessionFile).buildSessionContext() : undefined;
 	let record: ProcessRecord | undefined;
 	const previousRecord = teammate.processRecord;
 	// Invalidate callbacks immediately, even while the transport is still collecting diagnostics.
@@ -1186,6 +1219,12 @@ async function startTeammate(
 		const readStartupStderr = attachRpcTeammate(team, teammate, participants, startOptions, args, fenceStart);
 		await awaitChildRegistration(teammate, readStartupStderr, signal, fenceStart);
 	} catch (error) {
+		// A conversation that didn't join keeps the settings it had.
+		if (attached && !record?.registered) {
+			await stopRpcTeammate(teammate);
+			await closeHerdrPane(teammate);
+			applyTeammateSettings(teammate, { teammate: teammate.name, model: attached.model ? `${attached.model.provider}/${attached.model.modelId}` : undefined, thinking: attached.thinkingLevel as ThinkingLevel }, sessionFile);
+		}
 		if (!previous || record?.registered) throw error;
 		fenceStart!();
 		const failed = failedLiveRestart[liveUpdate!];
@@ -1248,8 +1287,9 @@ function createTeamManifest(team: TeamState): TeamManifest {
 	};
 }
 
+/** While the session shuts down, a team's file keeps who was running until shutdownTeam writes the outcome, in case this process is killed before that. */
 function persistActiveTeamManifest(team: TeamState, removed?: ReadonlySet<string>): void {
-	if (!team.manifest || !teams.has(team.id ?? team.name)) return;
+	if (!team.manifest || team.interrupted || !teams.has(team.id ?? team.name)) return;
 	const manifest: TeamManifest = {
 		...team.manifest,
 		members: registeredManifestMembers(team).filter(({ name }) => !removed?.has(name)),
@@ -1307,10 +1347,10 @@ async function stopRpcTeammate(teammate: TeammateState, exitTimeoutMilliseconds?
 }
 
 /** The teammates main's own stop interrupts, read before it stops them; undefined when none is running or the team has no saved record to keep them in. */
-function interruptedTeammates(team: TeamState): TeamManifest["interrupted"] {
+function interruptedTeammates(team: TeamState, byTeammate: boolean): TeamManifest["interrupted"] {
 	const running = [...team.members.values()].filter((teammate) => teammate.alive && teammate.sessionId);
 	if (running.length === 0 || !team.lease) return undefined;
-	return { mainSessionId: team.lease.mainSessionId, teammates: running.map((teammate) => teammate.name), working: running.filter((teammate) => teammateSummary(teammate).active).map((teammate) => teammate.name) };
+	return { ...(byTeammate ? { byTeammate } : {}), mainSessionId: team.lease.mainSessionId, teammates: running.map((teammate) => teammate.name), working: running.filter((teammate) => teammateSummary(teammate).active).map((teammate) => teammate.name) };
 }
 
 async function shutdownTeam(team: TeamState, interrupted?: TeamManifest["interrupted"], discardNewAttachment = false): Promise<string[]> {
@@ -1331,14 +1371,14 @@ async function shutdownTeam(team: TeamState, interrupted?: TeamManifest["interru
 		await stopRpcTeammate(teammate);
 	}
 	for (const teammate of team.members.values()) {
-		if (!teammate.importPending || teammate.transport !== "rpc") continue;
+		if (!teammate.importPending) continue;
 		if (teammate.processRecord?.registered) {
 			teammate.importPending = undefined;
 			continue;
 		}
 		team.members.delete(teammate.name);
 	}
-	if (team.manifest && discardNewAttachment && registeredManifestMembers(team).length === 0 && [...team.members.values()].every((teammate) => teammate.transport === "rpc" || !teammate.processRecord)) {
+	if (team.manifest && discardNewAttachment && registeredManifestMembers(team).length === 0) {
 		discardTeamImportReservation(team.manifest.id);
 		team.manifest = undefined;
 	}
@@ -1630,7 +1670,7 @@ function teammateSchema(modelGuidance: string) {
 		name: Type.String({ description: "Teammate name" }),
 		systemPrompt: Type.String({ description: "Individual teammate instructions, delivered in the custom startup briefing" }),
 		model: Type.Optional(Type.String({ description: `Canonical provider/model id. Required without session, unless piCliArgs supplies a model or session. With a session, omission restores Pi's settings. ${modelGuidance}` })),
-		session: Type.Optional(Type.String({ minLength: 1, description: "Stopped, never-teamed Pi session: exact current-project ID (resume or create), or existing absolute JSONL path. Confirm its original process is stopped. Team-owned sessions and pending reminders are refused." })),
+		session: Type.Optional(Type.String({ minLength: 1, description: "Stopped Pi session: exact ID in the team's project (resume or create), or existing absolute JSONL path, including from another project. An ID found only in another project is refused. Confirm its original process is stopped. A teammate in a stopped team moves here; running teams and pending reminders block attachment." })),
 		thinking: Type.Optional(StringEnum(thinkingLevels, { description: "Thinking level. Defaults to xhigh without session; with session, omission restores Pi's settings." })),
 		forkContext: Type.Optional(Type.Boolean({ description: "Start as a fork of your context window rather than fresh. Defaults to false.", default: false })),
 		canManageOwnTeams: Type.Optional(Type.Boolean({ description: "Allow this teammate to create and manage teams of its own. Defaults to false.", default: false })),
@@ -1653,7 +1693,7 @@ function teammateUpdateSchema() {
 	}, { additionalProperties: false });
 }
 
-/** Unknown startup remains reserved until child exit is known. @example pendingImportError({ members: [] } as TeamManifest) // undefined */
+/** A start that main didn't live to finish stays reserved, because its child may still run. @example pendingImportError({ members: [] } as TeamManifest) // undefined */
 function pendingImportError(manifest: TeamManifest, operation: "resumed" | "removed" = "resumed"): string | undefined {
 	const pending = manifest.members.filter((member) => member.importPending);
 	if (pending.length === 0) return undefined;
@@ -1725,10 +1765,6 @@ function removeFromRunningTeam(team: TeamState, teammates: TeammateState[]): Pro
 	return removal;
 }
 
-function keepInterrupted(interrupted: TeamManifest["interrupted"], kept: (name: string) => boolean): TeamManifest["interrupted"] {
-	return interrupted && { ...interrupted, teammates: interrupted.teammates.filter(kept), working: interrupted.working.filter(kept) };
-}
-
 function reattachmentPlan(manifest: TeamManifest, mainSessionId: string, crashed: boolean): { interrupted?: TeamManifest["interrupted"]; inPanes: string[] } {
 	if (!crashed) return { interrupted: manifest.interrupted?.mainSessionId === mainSessionId ? manifest.interrupted : undefined, inPanes: [] };
 	const running = manifest.members.filter((member) => member.live);
@@ -1749,9 +1785,7 @@ function removeFromDormantTeam(current: TeamManifest, identifiers: string[]): Re
 	}
 	const removed = selected.map(({ name, teammateId, sessionFile }) => ({ name, teammateId, sessionFile }));
 	const pendingWakes = pendingWakesField(removed);
-	const kept = (name: string): boolean => !selected.some((member) => member.name === name);
-	const members = current.members.filter(({ name }) => kept(name));
-	writeTeamManifest({ ...current, members, interrupted: keepInterrupted(current.interrupted, kept), updatedAt: new Date().toISOString() });
+	const members = removeStoppedTeammates(current, selected.map(({ teammateId }) => teammateId));
 	return toolResult({ ...teamIdentity(current), removed, teammates: members.map(({ name, teammateId, live, active }) => ({ name, teammateId, live, active })), ...pendingWakes, instruction: removalInstruction });
 }
 
@@ -1820,9 +1854,30 @@ function piCommand(entry: string, runtime: string, packageDirectory: string): st
 	return [path.join(packageDirectory, manifest.bin.pi)];
 }
 
+const projectDirectorySchema = Type.Optional(Type.String({ minLength: 1, description: "Absolute project directory to find saved teams in. Omit to use the current Pi project." }));
+
+/** The project whose saved teams a tool reads: the requested one, or this Pi's own. */
+function selectedProject(context: ExtensionContext, toolName: string, requested?: string): string {
+	const projectDirectory = requested ?? context.sessionManager?.getCwd?.() ?? context.cwd;
+	if (!projectDirectory) throw new Error(`${toolName} requires a project directory`);
+	if (requested && !(path.isAbsolute(requested) && fs.statSync(requested, { throwIfNoEntry: false })?.isDirectory())) throw new Error(`projectDirectory must name an existing absolute directory: ${JSON.stringify(requested)}.`);
+	return canonicalProjectDirectory(projectDirectory);
+}
+
 export default function (pi: ExtensionAPI) {
 	if (isInertTeamCopy(teamLiteExtensionPath)) return;
 	const childRuntimeConfig = readChildRuntimeConfig();
+	const owner = Symbol("pi-simple-team-owner");
+	// Registered before the shutdown handlers that wait: a closed terminal stops this process and its teammates together, and their ends must not count as earlier ones.
+	pi.on("session_shutdown", (event) => {
+		// A quit or reload keeps the running teammates for the next start. Switching to another session releases them.
+		const keepsTeams = event.reason === "quit" || event.reason === "reload";
+		for (const team of teams.values()) {
+			if (team.owner !== owner) continue;
+			team.interrupted = keepsTeams ? interruptedTeammates(team, childRuntimeConfig !== undefined) : undefined;
+			team.stopping = true;
+		}
+	});
 	if (childRuntimeConfig) {
 		registerChildTools(pi, childRuntimeConfig);
 		if (!childRuntimeConfig.canManageOwnTeams) {
@@ -1832,7 +1887,6 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	const parentPiCommand = piCommand(process.argv[1], process.execPath, getPackageDir());
-	const owner = Symbol("pi-simple-team-owner");
 	const sessionTeammateRoster = childRuntimeConfig?.participants ?? [];
 	let editorRows: EditorRows | undefined;
 	const workingChanged = (): void => editorRows?.setWorkers(ownedWorkingTeammates(owner).map((worker) => ({ ...worker, hue: actorHueToken(worker.name, sessionTeammateRoster) })));
@@ -1843,10 +1897,8 @@ export default function (pi: ExtensionAPI) {
 	});
 	registerReminders(pi, (pending) => editorRows?.setReminders(pending));
 
-	/** Current-project manifests that team_resume can select: all for main, only its own for a managing teammate. */
-	function resumableTeamManifests(context: ExtensionContext, toolName: string): TeamManifest[] {
-		const projectDirectory = context.sessionManager?.getCwd?.() ?? context.cwd;
-		if (!projectDirectory) throw new Error(`${toolName} requires a project directory`);
+	/** One project's manifests that team_resume can select, by default the current one's: all for main, only its own for a managing teammate. */
+	function resumableTeamManifests(context: ExtensionContext, toolName: string, projectDirectory = selectedProject(context, toolName)): TeamManifest[] {
 		const managerSessionId = childRuntimeConfig ? context.sessionManager?.getSessionId?.() : undefined;
 		if (childRuntimeConfig && !managerSessionId) throw new Error(`${toolName} requires a persistent managing teammate Pi session`);
 		return listTeamManifests(projectDirectory).manifests.filter(
@@ -1886,14 +1938,11 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("session_shutdown", async (event) => {
+	pi.on("session_shutdown", async () => {
 		editorRows?.stop();
 		editorRows = undefined;
 		const ownedTeams = [...teams.values()].filter((team) => team.owner === owner);
-		for (const team of ownedTeams) team.stopping = true;
-		// Main's quit or reload keeps its running teammates for its next start. Switching to another session releases them.
-		const keepsTeams = !childRuntimeConfig && (event.reason === "quit" || event.reason === "reload");
-		for (const team of ownedTeams) await shutdownTeam(team, keepsTeams ? interruptedTeammates(team) : undefined);
+		for (const team of ownedTeams) await shutdownTeam(team, team.interrupted);
 		closeCallbackServerIfUnused();
 	});
 
@@ -1936,11 +1985,13 @@ export default function (pi: ExtensionAPI) {
 			const participantNames = [...team.members.keys()];
 			sessionTeammateRoster.push(...participantNames.filter((name) => !sessionTeammateRoster.includes(name)));
 			const emptyRestarts: TeammateState[] = [];
+			// A managing teammate can get a message, and call team_resume, before its teams are back.
+			for (const name of interrupted.teammates) team.members.get(name)!.lifecycleStart = "resume";
 			for (const name of interrupted.teammates) {
 				const teammate = team.members.get(name)!;
 				const sessionFile = sessionFileForResume(teammate);
 				prepareTeammateStart(teammate, teammate.transport);
-				await startTeammate(team, teammate, participantNames, herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined });
+				await startTeammate(team, teammate, participantNames, herdrParentPaneId, { sessionFile, restartEmpty: sessionFile === undefined, reattached: true });
 				if (!sessionFile) emptyRestarts.push(teammate);
 				team.statuses.set(name, status("idle", interrupted.working.includes(name) ? "Reattached; was working when main stopped" : "Reattached"));
 			}
@@ -1953,21 +2004,33 @@ export default function (pi: ExtensionAPI) {
 			if (team) await shutdownTeam(team);
 			return { ...reattachment, error: error instanceof Error ? error.message : String(error) };
 		} finally {
+			for (const teammate of team?.members.values() ?? []) teammate.lifecycleStart = undefined;
 			if (lease && !team) releaseTeamLease(lease);
 			closeCallbackServerIfUnused();
 		}
 	}
 
 	// A main session that starts again reattaches the teammates its quit, reload or crash cut off. A crash leaves the team active under a dead lease.
+	// A managing teammate does the same when main's restart brought it back. Any other start of it leaves its teams stopped, for good.
 	pi.on("session_start", async (event, context) => {
 		const mainSessionId = context.sessionManager?.getSessionId?.();
 		const projectDirectory = context.sessionManager?.getCwd?.() ?? context.cwd;
-		if (childRuntimeConfig || (event.reason !== "startup" && event.reason !== "reload") || !mainSessionId || !projectDirectory) return;
+		if ((event.reason !== "startup" && event.reason !== "reload") || !mainSessionId || !projectDirectory) return;
+		const reattaches = !childRuntimeConfig || (childRuntimeConfig.reattached && event.reason === "startup");
 		const reattachments: Reattachment[] = [];
-		for (const manifest of listTeamManifests(projectDirectory).manifests) {
+		// Main can run teams of other projects.
+		for (const manifest of listTeamManifests().manifests) {
 			const lease = manifest.state === "active" ? readTeamLeaseState(manifest.id) : undefined;
 			const crashed = lease?.state === "stale" && lease.mainSessionId === mainSessionId;
-			if (!crashed && manifest.interrupted?.mainSessionId !== mainSessionId) continue;
+			const saved = manifest.interrupted?.mainSessionId === mainSessionId && Boolean(manifest.interrupted.byTeammate) === Boolean(childRuntimeConfig);
+			if (!crashed && !saved) continue;
+			if (!reattaches) {
+				// Claiming a crashed team's dead lease marks it dormant.
+				const claimed = claimTeamLease(manifest.id, mainSessionId);
+				writeTeamManifest({ ...readTeamManifest(manifest.id), interrupted: undefined });
+				releaseTeamLease(claimed);
+				continue;
+			}
 			const pending = pendingImportError(manifest);
 			if (pending) {
 				reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes: [], error: pending });
@@ -1976,12 +2039,14 @@ export default function (pi: ExtensionAPI) {
 			const { interrupted, inPanes } = reattachmentPlan(manifest, mainSessionId, crashed);
 			if (interrupted?.teammates.length) {
 				const result = await reattachTeam(manifest, interrupted.teammates, inPanes, mainSession(context)!);
-				if (result) reattachments.push(result);
+				// A managing teammate may have resumed this team itself while an earlier one was coming back.
+				if (result && !(result.error && teams.has(manifest.id))) reattachments.push(result);
 				continue;
 			}
 			if (inPanes.length > 0) reattachments.push({ teamName: manifest.name, teamId: manifest.id, reattached: [], working: [], inPanes });
 		}
-		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, { deliverAs: "nextTurn" });
+		// A managing teammate may already be working on a message from main, so its notice joins that run.
+		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, childRuntimeConfig ? { triggerTurn: false } : { deliverAs: "nextTurn" });
 	});
 
 	pi.on("session_start", (_event, context) => {
@@ -2063,6 +2128,7 @@ export default function (pi: ExtensionAPI) {
 					};
 
 					teams.set(runtimeTeamId, team);
+					let moves: TeamLease[] = [];
 					try {
 						for (const [index, spec] of teammateSpecs.entries()) {
 							const teammate = createTeammateState(spec, attachments[index], projectDirectory);
@@ -2071,7 +2137,7 @@ export default function (pi: ExtensionAPI) {
 						}
 						if (attachments.some(Boolean)) {
 							const manifest = createTeamManifest(team);
-							reserveSessionImports(manifest, attachments.filter((attachment) => attachment !== undefined), Boolean(childRuntimeConfig));
+							moves = reserveSessionImports(manifest, attachments.filter((attachment) => attachment !== undefined), Boolean(childRuntimeConfig));
 							team.manifest = manifest;
 						}
 						for (const [index, teammateSpec] of teammateSpecs.entries()) {
@@ -2093,6 +2159,8 @@ export default function (pi: ExtensionAPI) {
 						await shutdownTeam(team, undefined, true);
 						closeCallbackServerIfUnused();
 						throw error;
+					} finally {
+						finishMoves(moves, [...team.members.values()].map(({ sessionId }) => sessionId));
 					}
 					await kickoffTeammates(team, [...team.members.values()], Boolean(params.startIdle));
 					return toolResult({ ...lifecycleResult(team), teammates: [...team.members.values()].map((teammate) => ({ ...teammateRecord(teammate), ...(teammate.session ? { contextRestored: teammate.contextRestored } : {}) })) });
@@ -2107,20 +2175,20 @@ export default function (pi: ExtensionAPI) {
 			name: "team_list",
 			label: "Team List",
 			description: childRuntimeConfig
-				? "List the active teams in the current project that this managing teammate's Pi session created, newest first, as short rows. Pass includeDormantTeams to include dormant teams, or team for one team's full records."
-				: "List the active teams in the current project, newest first, as short rows. Pass includeDormantTeams to include dormant teams, or team for one team's full records.",
+				? "List the active teams in the selected project that this managing teammate's Pi session created, newest first, as short rows. Pass projectDirectory to select another project, includeDormantTeams to include dormant teams, or team for one team's full records."
+				: "List active teams in the selected project, newest first, as short rows. Pass projectDirectory to select another project, includeDormantTeams to include dormant teams, or team for one team's full records.",
 			renderShell: "self",
 			renderCall: (_args, theme, context) => renderTeamToolCall("team_list", {}, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_list", result, options, theme, context, undefined, sessionTeammateRoster),
 			parameters: Type.Object({
-				team: Type.Optional(Type.String({ minLength: 1, description: "Team name or persistent ID. Returns that team's full records, active or dormant, without paging." })),
+				team: Type.Optional(Type.String({ minLength: 1, description: "Team name or persistent ID in the selected project. Returns that team's full records, active or dormant, without paging." })),
+				projectDirectory: projectDirectorySchema,
 				includeDormantTeams: Type.Optional(Type.Boolean({ default: false, description: "Also list dormant teams. Defaults to false: active teams only." })),
 				limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Max teams to return, default 20, maximum 100" })),
-				cursor: Type.Optional(Type.String({ description: "nextCursor from the previous team_list result. Keep the same includeDormantTeams when paging." })),
+				cursor: Type.Optional(Type.String({ description: "nextCursor from the previous team_list result. Keep the same projectDirectory and includeDormantTeams when paging." })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, _signal, _onUpdate, context) {
-				const projectDirectory = context.sessionManager?.getCwd?.() ?? context.cwd;
-				if (!projectDirectory) throw new Error("team_list requires a project directory");
+				const projectDirectory = selectedProject(context, "team_list", params.projectDirectory);
 				const managerSessionId = childRuntimeConfig ? context.sessionManager?.getSessionId?.() : undefined;
 				if (childRuntimeConfig && !managerSessionId) throw new Error("team_list requires a persistent managing teammate Pi session");
 				const listing = listTeamManifests(projectDirectory);
@@ -2131,11 +2199,12 @@ export default function (pi: ExtensionAPI) {
 				if (params.team) {
 					if (params.cursor) throw new Error("Pass either team or cursor to team_list, not both.");
 					const manifest = resolveTeamIdentifier(manifests, params.team);
-					if (!manifest) throw new Error(`Unknown current-project team: ${JSON.stringify(params.team)}. Call team_list with includeDormantTeams: true to see every team.`);
+					if (!manifest) throw new Error(`Unknown team ${JSON.stringify(params.team)} in project ${JSON.stringify(projectDirectory)}. Call team_list with the same projectDirectory and includeDormantTeams: true to see every team in that project.`);
 					return toolResult({ ...unreadable, teams: [fullTeamListRow(manifest)] });
 				}
 				const includeDormantTeams = Boolean(params.includeDormantTeams);
 				const after = params.cursor === undefined ? undefined : decodeTeamListCursor(params.cursor);
+				if (after && after.projectDirectory !== projectDirectory) throw new Error("Keep the same projectDirectory when paging team_list with cursor.");
 				if (after && after.includeDormantTeams !== includeDormantTeams) throw new Error("Keep the same includeDormantTeams when paging team_list with cursor.");
 				const listed = manifests
 					.filter((manifest) => includeDormantTeams || manifest.state === "active")
@@ -2147,7 +2216,7 @@ export default function (pi: ExtensionAPI) {
 				return toolResult({
 					...unreadable,
 					teams: page.map(compactTeamListRow),
-					...(listed.length > page.length && last ? { nextCursor: encodeTeamListCursor({ createdAt: last.createdAt, id: last.id, includeDormantTeams }) } : {}),
+					...(listed.length > page.length && last ? { nextCursor: encodeTeamListCursor({ createdAt: last.createdAt, id: last.id, projectDirectory, includeDormantTeams }) } : {}),
 					...(hiddenDormantTeams > 0 ? { dormantTeamsHidden: hiddenDormantTeams, instruction: "Pass includeDormantTeams: true to list dormant teams too." } : {}),
 				}, { teams: page.map(fullTeamListRow) });
 			},
@@ -2160,13 +2229,14 @@ export default function (pi: ExtensionAPI) {
 			name: "team_resume",
 			label: "Team Resume",
 			description: childRuntimeConfig
-				? "Resume all or selected stopped teammates from a current-project team created by your Pi session, optionally changing their model, thinking level, extensions or Pi CLI options. Already-running teammates remain as they are."
-				: "Resume all or selected stopped teammates from a team in the current project, optionally changing their model, thinking level, extensions or Pi CLI options. Already-running teammates remain as they are.",
+				? "Resume all or selected stopped teammates from a team in the selected project that your Pi session created, optionally changing their model, thinking level, extensions or Pi CLI options. Pass projectDirectory to select another project. Already-running teammates remain as they are."
+				: "Resume all or selected stopped teammates from a team in the selected project, optionally changing their model, thinking level, extensions or Pi CLI options. Pass projectDirectory to select another project. Already-running teammates remain as they are.",
 			renderShell: "self",
 			renderCall: (args, theme, context) => renderTeamToolCall("team_resume", args, theme, context, sessionTeammateRoster),
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_resume", result, options, theme, context, undefined, sessionTeammateRoster),
 			parameters: Type.Object({
-				team: Type.String({ description: "Team name or persistent ID" }),
+				team: Type.String({ description: "Team name or persistent ID in the selected project" }),
+				projectDirectory: projectDirectorySchema,
 				teammates: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Teammate names or Pi session IDs within this team. Omit to resume all stopped teammates." })),
 				showOnHerdrPanes: Type.Optional(Type.Boolean({ default: false, description: "Open visible Herdr panes for selected teammates. Defaults to false." })),
 				startIdle: Type.Optional(Type.Boolean({ default: false, description: "Start resumed teammates idle." })),
@@ -2175,8 +2245,9 @@ export default function (pi: ExtensionAPI) {
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal, _onUpdate, context) {
 				signal?.throwIfAborted();
-				const manifest = resolveTeamIdentifier(resumableTeamManifests(context, "team_resume"), params.team);
-				if (!manifest) throw new Error(`Unknown current-project team: ${JSON.stringify(params.team)}. Call team_list with includeDormantTeams: true and pass a listed teamId or unique teamName in the team parameter.`);
+				const projectDirectory = selectedProject(context, "team_resume", params.projectDirectory);
+				const manifest = resolveTeamIdentifier(resumableTeamManifests(context, "team_resume", projectDirectory), params.team);
+				if (!manifest) throw new Error(`Unknown team ${JSON.stringify(params.team)} in project ${JSON.stringify(projectDirectory)}. Call team_list with the same projectDirectory and includeDormantTeams: true, then pass a listed teamId or unique teamName in the team parameter.`);
 				const selectMembers = (current: TeamManifest): string[] => {
 					const pending = pendingImportError(current);
 					if (pending) throw new Error(pending);
@@ -2301,7 +2372,7 @@ export default function (pi: ExtensionAPI) {
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_add_teammates", result, options, theme, context, getMarkdownTheme(), sessionTeammateRoster),
 			parameters: Type.Object({
 				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Can omit when exactly one owned active team exists." })),
-				teammates: Type.Array(teammateSchema(""), { minItems: 1, description: "Teammate definitions to add, optionally using a stopped, never-teamed session." }),
+				teammates: Type.Array(teammateSchema(""), { minItems: 1, description: "Teammate definitions to add, optionally using or moving a stopped session." }),
 				startIdle: Type.Optional(Type.Boolean({ default: false, description: "Start added teammates idle." })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal, _onUpdate, context) {
@@ -2334,12 +2405,14 @@ export default function (pi: ExtensionAPI) {
 
 				const attachments = resolveAttachments(teammateSpecs, context, team.projectDirectory!);
 				const addedTeammates = teammateSpecs.map((spec, index) => createTeammateState(spec, attachments[index], team.projectDirectory));
+				let moves: TeamLease[] = [];
 				if (attachments.some(Boolean)) {
 					const manifest = { ...team.manifest, members: [...registeredManifestMembers(team), ...addedTeammates.filter((teammate) => teammate.session).map(manifestMemberFromTeammate)] };
-					reserveSessionImports(manifest, attachments.filter((attachment) => attachment !== undefined), Boolean(childRuntimeConfig));
+					moves = reserveSessionImports(manifest, attachments.filter((attachment) => attachment !== undefined), Boolean(childRuntimeConfig));
 					team.manifest = manifest;
 				}
 				for (const teammate of addedTeammates) {
+					teammate.firstLogSequence = team.nextLogSequence;
 					team.members.set(teammate.name, teammate);
 					team.statuses.set(teammate.name, status("idle", "Spawned"));
 				}
@@ -2355,20 +2428,22 @@ export default function (pi: ExtensionAPI) {
 					persistActiveTeamManifest(team);
 				} catch (error) {
 					for (const teammate of addedTeammates) {
-						if (teammate.transport === "herdr") await closeHerdrPane(teammate);
+						if (teammate.transport === "herdr") await closeHerdrPane(teammate).catch((closeError: Error) => appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "error", summary: preview(closeError.message) }));
 						else await stopRpcTeammate(teammate);
 					}
 					for (const teammate of addedTeammates) {
-						if (teammate.session && teammate.processRecord?.registered && teammate.transport === "rpc") {
+						if (teammate.session && teammate.processRecord?.registered) {
 							teammate.importPending = undefined;
+							changeWorking(team, teammate, () => { teammate.alive = false; });
 							continue;
 						}
-						if (teammate.importPending && teammate.transport === "herdr" && teammate.processRecord) continue;
 						team.members.delete(teammate.name);
 						team.statuses.delete(teammate.name);
 					}
 					persistActiveTeamManifest(team);
 					throw error;
+				} finally {
+					finishMoves(moves, [...team.members.values()].map(({ sessionId }) => sessionId));
 				}
 
 				await kickoffTeammates(team, addedTeammates, Boolean(params.startIdle));

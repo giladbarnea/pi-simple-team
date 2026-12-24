@@ -224,6 +224,7 @@ function killOwnTeammate(processIdFile: string): void {
 
 /**
  * A team the managing teammate's own session created, with one teammate, as its manifest and lease record it.
+ * It belongs to another project than the manager's team, as when the manager joined from there.
  * `lease: "live"` holds the lease for a living process of the manager; `"stale"` leaves it to a process that died, as an abrupt manager death does;
  * `"another main"` gives it to a living process of another session, as when another main resumed the team.
  */
@@ -232,7 +233,7 @@ function storeManagedTeam(main: Main, managerSessionId: string, teammateActive: 
 	const teamId = `${managerSessionId}-sub`;
 	writeTeamManifest({
 		version: 2, id: teamId, name: "sub", originMainSessionId: managerSessionId,
-		projectDirectory: canonicalProjectDirectory(main.projectDirectory), teamPrompt: "Work.", showOnHerdrPanes: false,
+		projectDirectory: canonicalProjectDirectory(main.agentDirectory), teamPrompt: "Work.", showOnHerdrPanes: false,
 		members: [{ name: "w", systemPrompt: "Work.", model: "local/a", thinking: "low", forkContext: false, canManageOwnTeams: false, showOnHerdrPane: false, live: true, active: teammateActive, teammateId: "w-session", sessionFile: path.join(main.projectDirectory, "w.jsonl"), sessionMaterialized: false }],
 		state: "active", createdAt: now, updatedAt: now,
 	});

@@ -41,7 +41,7 @@ The manifest stores the team ID, display name, canonical project directory, prom
 
 Version-2 manifests store the current teammate fields directly: `systemPrompt`, `forkContext`, `canManageOwnTeams`, `teammateId`, optional `extensionPaths` and `piCliArgs`, and the last reported runtime facts: `model`, `thinking`, and `contextPercent`. The new directory separates the current format from old manifests. There are no old-name aliases or storage adapters. Pi session files remain untouched. A `teammateId` is the Pi session ID.
 
-`team_list` reads only manifests whose canonical project directory matches the current project. Symlinked paths resolve to the same project. A manifest that fails validation never blocks work: other projects ignore it, and `team_list` in its own project reports it under `unreadableManifests`. It still holds its team ID: `team_spawn` refuses any team ID whose manifest file exists, readable or not.
+`team_list` reads only manifests whose canonical project directory matches the selected project: `projectDirectory`, or the current project without it. Symlinked paths resolve to the same project. A manifest that fails validation never blocks work: other projects ignore it, and `team_list` in its own project reports it under `unreadableManifests`. It still holds its team ID: `team_spawn` refuses any team ID whose manifest file exists, readable or not.
 
 Pi session JSONL files are the canonical conversation history for main and teammates. The registry stores no messages or tool results.
 
@@ -97,17 +97,19 @@ The tags are ordinary custom-message content. They do not rewrite inherited syst
 
 `team_add_teammates` requires an active team lease owned by the current main session. The team selector can be omitted when exactly one owned active team exists. New teammates can use RPC or individual Herdr panes.
 
-A teammate definition can attach a stopped, never-teamed session as described below. Existing teammates continue their work. New teammates start as one ready batch unless `startIdle` is true. The result includes the complete roster as lightweight name/ID/live/active records and the whole team's statuses.
+A teammate definition can attach a stopped session as described below. Existing teammates continue their work. New teammates start as one ready batch unless `startIdle` is true. The result includes the complete roster as lightweight name/ID/live/active records and the whole team's statuses.
 
 Every delivered message includes the parent's current team-status map. New participant names therefore reach existing members in ordinary messages, without a roster hook or system-prompt rewrite.
 
-### Spawn/add can reuse a stopped, unregistered conversation
+### Spawn/add can reuse a stopped conversation
 
-Their shared optional `session` field follows `pi --session-id`: an exact current-project ID resumes or creates that ID. An absolute JSONL path must already exist and be valid. It conflicts with `forkContext`. Omitted model/thinking restore Pi’s settings; explicit changes use the existing stopped-session update path. Each accepted import receives the full current team briefing. Returned records include its actual identity/file and `contextRestored`. A never-materialized import keeps its requested ID on restart.
+Their shared optional `session` field follows `pi --session-id`: an exact ID in the team's project resumes or creates that ID. An absolute JSONL path must already exist and be valid. It can belong to another project, where Pi then runs the teammate. It conflicts with `forkContext`. Omitted model/thinking restore Pi’s settings; explicit changes use the existing stopped-session update path. Each accepted import receives the full current team briefing. Returned records include its actual identity/file and `contextRestored`. A never-materialized import keeps its requested ID on restart.
 
-Preflight reads JSONL without Pi’s writable loader, so a refusal cannot repair a newline, migrate history or change settings. Any retained member, own-session teammate breadcrumb, live main lease, foreign project or pending same-session reminder blocks import. Reminder selection is shared with normal restoration: latest records across all entries, not just the active branch. Completed reminders and records copied from another session do not block. Managing teammates still cannot discover foreign team metadata through an import refusal.
+Preflight reads JSONL without Pi’s writable loader, so a refusal cannot repair a newline, migrate history or change settings. A live main lease, an unresolved earlier import, an unavailable saved project or a pending same-session reminder blocks import. Reminder selection is shared with normal restoration: latest records across all entries, not just the active branch. Completed reminders and records copied from another session do not block. A managing teammate can take only teammates that its own session started: the origin main of the team that lists the session, or else the session's own teammate breadcrumb, must name it. Its refusal reveals no foreign team metadata.
 
-A short registry mutex checks and reserves the whole import batch in the destination manifest before child launch. `importPending` remains until the new briefing is accepted. Known-stopped RPC attempts that never registered release their reservations. Already-registered imports keep their attachments after a later sibling fails and recover through `team_resume`, receiving their missing initial briefing before work. Uncertain startup remains reserved, does not expire and cannot resume or auto-reattach. Closing a Herdr pane is not proof that its process exited, so uncertain pane imports stay reserved. This is not a general writer lock: callers must stop source processes, including ordinary Pi sessions or surviving panes Simple Team cannot see. Team transfers and cross-project discovery remain outside this first version.
+A teammate of a stopped team moves. The import claims the old team's lease as `team_resume` does, so a running team refuses with the same error, and holds it until the new team's start ends. A teammate that joined the new team then leaves the old manifest. One that could not start stays in the old team.
+
+A short registry mutex checks and reserves the whole import batch in the destination manifest before child launch. `importPending` remains until the new briefing is accepted. When a start fails or is cancelled, main ends every new process, or closes its pane. An import that never registered then releases its reservation, and its conversation gets back the model and thinking level it had. Already-registered imports keep their attachments after a later sibling fails and recover through `team_resume`, receiving their missing initial briefing before work. If main itself dies during a start, the import stays reserved, does not expire and cannot resume or auto-reattach. Closing a Herdr pane is not proof that its process exited, the same risk that `team_resume` takes. This is not a general writer lock: callers must stop source processes, including ordinary Pi sessions or surviving panes Simple Team cannot see.
 
 ### `team_shutdown` makes the team dormant
 
@@ -121,7 +123,7 @@ Expiration never removes or changes a Pi session JSONL file.
 
 ### `team_resume` starts all or selected stopped members
 
-`team_resume` discovers the team through the current project registry. It resumes all stopped members unless the caller selects teammates by name or Pi session ID.
+`team_resume` discovers the team through the selected project's registry entries. Its teammates start in the team's own project. Main's restart looks for its interrupted teams in every project. A team whose project folder is gone starts nobody, and main is told. It resumes all stopped members unless the caller selects teammates by name or Pi session ID.
 
 Resume uses RPC by default. The caller must explicitly request Herdr panes.
 
@@ -180,6 +182,10 @@ The capability is part of the durable member attachment and returns on resume.
 
 When a parent stops an overseeing RPC teammate, it waits for that process to exit without a force-kill deadline. Process exit confirms that the teammate's `session_shutdown` handler stopped descendant teams and released their leases.
 
+Main's restart brings a managing teammate's teams back too, by the same code and with the same notice. When the teammate's Pi quits or reloads, it always saves who was running, because it cannot tell who stopped it. The list is marked as a teammate's. Main starts a reattached teammate with `PI_SIMPLE_TEAM_REATTACHED=1`, and only then does the teammate reattach the teams of a marked list. Any other start as a teammate, such as `team_resume` or a reload, leaves them stopped and drops the list. Opening the teammate's conversation outside its team, such as with `pi --session`, starts nobody and leaves the list for main's restart.
+
+Closing a Herdr pane signals the managing teammate and its background teammates at the same moment, and kills what still runs half a second later. So the list is taken before any other shutdown work, and from then on the manifest is written only with the outcome. A managing teammate that is killed first leaves an active manifest under a dead lease, which its next start treats as a crash.
+
 ## Runtime communication remains parent coordinated
 
 The parent extension runtime owns live team state, status maps, delivery queues, and the process-local event log.
@@ -206,7 +212,7 @@ Messages, context usage, and logs share `targets`. A team selects its teammates.
 
 `index.ts` registers `/team` only in the parent runtime. Its handler passes `openTeamOverview()` a source bound to that extension runtime's private owner symbol.
 
-`ownedTeamSnapshots(owner, pulse)` is the view and data boundary. It filters the module-level team map by owner, then builds a `TeamSnapshot` with each owned team's metadata, roster, statuses, teammate facts, and log. When a team has working teammates, the `working` field carries their names, based on the same `isWorking` predicate as the editor row, and the current pulse frame. Views derive the count from the names. The ownership check prevents one Pi session's dashboard from exposing another session's teams.
+`ownedTeamSnapshots(owner, pulse)` is the view and data boundary. It filters the module-level team map by owner, then builds a `TeamSnapshot` with each owned team's metadata, roster, statuses, teammate facts, log, and a dossier per teammate: its brief, session ID, when it last started or stopped working, and the first log row that can be about it. Only `/team` reads dossiers; no tool result carries them. When a team has working teammates, the `working` field carries their names, based on the same `isWorking` predicate as the editor row, and the current pulse frame. Views derive the count from the names. The ownership check prevents one Pi session's dashboard from exposing another session's teams.
 
 `team-ui.ts` owns the read-only presentation layer. It defines `TeamSnapshot`, accepts only a `TeamSnapshotSource`, and never imports or changes `TeamState`. The view cannot send messages, change statuses, or reach teammate processes.
 
@@ -216,9 +222,11 @@ With no snapshots, the command renders an empty state. One snapshot opens direct
 
 The 90% overlay has one outer frame and fixed bordered regions for metadata, status, messages, and the non-message log. Region heights depend on the terminal height, not incoming data, so updates cannot move the boundaries. The dashboard itself does not scroll.
 
-Up and Down focus Messages or Log; Enter zooms the focused widget under a breadcrumb. Inside a zoom, Up and Down select rows, Page Up/Down scroll by screen, and the fullscreen TUI also accepts wheel scrolling. The newest selected row follows arrivals; an older row stays selected by log sequence. Enter expands a message as Markdown or a Log row as retained detail; a tool call has separate Input and Output sections, labeled in the Log margin, and several calls can stay open. Esc returns to the dashboard and drops all expansions. Esc on the dashboard closes the overlay. Selection keys honor the same `tui.select.*` bindings as the team picker.
+Up and Down focus Status, Messages or Log; Enter zooms the focused widget under a breadcrumb. Inside a zoom, Up and Down select rows, Page Up/Down scroll by screen, and the fullscreen TUI also accepts wheel scrolling. The newest selected row follows arrivals; an older row stays selected by log sequence. Enter expands a message as Markdown or a Log row as retained detail; a tool call has separate Input and Output sections, labeled in the Log margin, and several calls can stay open. Esc returns to the dashboard and drops all expansions. Esc on the dashboard closes the overlay. Selection keys honor the same `tui.select.*` bindings as the team picker.
 
-`team-zoom.ts` owns the zoom layout and caches each open section's prepared text and current-width wrapping. `team-viewport.ts` resolves sequence-based selection and draws only the visible slice.
+The zoomed Status lists every teammate in roster order, starting at the first; a team of one opens by itself. Enter opens a teammate into labeled details in the Log's margin look, and several can stay open. Up and Down stop only at texts with more to show. The right edge shows the working pulse or the idle time, and nothing for a stopped teammate. The current call, the call counts and the last messages come from the log: they cover what it still holds, and start empty when main restarts. The dossier does not. Rows about a removed teammate of the same name don't count. A call that a killed process left open is no longer the current one once the next process starts. A message counts as received when the teammate's process has accepted it. The startup briefing never shows as a received message: its individual part is the brief, and the team's shared instructions, which it also holds, show only in Messages.
+
+`team-zoom-status.ts` owns the zoomed Status. It reads the log once per change, and keeps all column layout in its last methods. A panel under 60 columns, which means a terminal of up to 72, takes the narrow layout: the details start at the selection bar's column, each label sits on a line of its own, and the model, context and other facts move from the teammate's row to a row of their own. `team-zoom.ts` owns the Messages and Log zoom layout and caches each open section's prepared text and current-width wrapping. `team-viewport.ts` resolves sequence-based selection and draws only the visible slice.
 
 The status region shows at most the five most recently updated participants. It fits only whole participants, after each feed gets its own minimum height. Messages keeps a sender row, one body row, and an omission marker. Team Log keeps one row. It aligns the name, status word, and phrase columns, then right-aligns timestamps.
 
@@ -234,6 +242,7 @@ The dashboard shows only live teams owned by the current parent runtime. Dormant
 
 - `index.ts`: team lifecycle tools, live state, owner-scoped dashboard snapshots, transport startup, and message delivery
 - `team-ui.ts`: `/team` selection, live refresh, and bounded dashboard rendering
+- `team-zoom-status.ts`: the zoomed Status and the facts it draws from the log
 - `team-registry.ts`: manifests, project discovery, expiry, and leases
 - `child-tools.ts`: child callbacks and teammate tools
 - `shared-renderers.ts`: registers each tool and shares its renderers with Pretty Codemode, so nested calls in Code Mode draw like direct ones
