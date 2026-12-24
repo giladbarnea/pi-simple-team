@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- The included communication skills are updated to [`soft-skills`](https://www.npmjs.com/package/soft-skills) 2.1.52, with new rules for reviews between agents. An agent that asks for a review now gives the reviewer the task and the two commits, without hints about what to look at, and the reviewer first asks whether the work could be simpler. The `peer-review` skill no longer waits for you: agents load it when asked to review work, and before asking for a review.
+- The included communication skills are updated to [`soft-skills`](https://www.npmjs.com/package/soft-skills) 2.1.52. An agent that asks for a review now gives the reviewer only the task and the two commits, without hints about what to look at. The reviewer first asks whether the work could be simpler. Agents load the `peer-review` skill by themselves.
 
 ## 2.0.65
 
