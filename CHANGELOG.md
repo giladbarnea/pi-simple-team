@@ -2,7 +2,7 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
-## Unreleased
+## 2.0.65
 
 - Breaking: `send_main_message` is removed. A teammate now reaches main with `team_send_message` and the target `main`, alone or together with other teammates. Change instructions of yours that name the old tool.
 
