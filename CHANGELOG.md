@@ -2,6 +2,11 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- The included communication skills are updated to [`soft-skills`](https://www.npmjs.com/package/soft-skills) 2.1.51. `ai-to-leader` now asks agents to load it at the start of every session, and to write messages that are easier to skim. One small skill is new: `soft-skills` leads agents to the files that the others share.
+- A left click now expands and collapses the message of a finished `wake_when` check. Ctrl+O still switches all of them. This comes from [Pi Wake](https://github.com/giladbarnea/pi-wake), which is included.
+
 ## 2.0.63
 
 - Fixed: an update of Simple Team no longer stops running `wake_when` checks. Checks that an earlier version started can still be stopped, also by this update. This comes from [Pi Wake](https://github.com/giladbarnea/pi-wake), which is included.

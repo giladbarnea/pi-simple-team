@@ -42,8 +42,8 @@
     "prepublishOnly": "! grep -n '^##[^#]' CHANGELOG.md | grep -vE ':## [0-9]+[.][0-9]+[.][0-9]+$'"
   },
   "dependencies": {
-    "@giladbarnea/pi-wake": "1.0.14",
-    "soft-skills": "2.1.6"
+    "@giladbarnea/pi-wake": "1.0.15",
+    "soft-skills": "2.1.51"
   },
   "bundledDependencies": [
     "@giladbarnea/pi-wake",
@@ -63,7 +63,8 @@
       "./index.ts"
     ],
     "skills": [
-      "node_modules/soft-skills/plugins/soft-skills/skills"
+      "node_modules/soft-skills/plugins/soft-skills/skills",
+      "node_modules/soft-skills/plugins/soft-skills/SKILL.md"
     ],
     "image": "https://raw.githubusercontent.com/giladbarnea/pi-simple-team/main/screenshots/abstract-tool-output-preview-640.png"
   },
