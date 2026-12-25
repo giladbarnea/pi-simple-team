@@ -23,8 +23,6 @@
   "files": [
     "*.ts",
     "render-support",
-    "screenshots/1.png",
-    "screenshots/2.png",
     "screenshots/abstract-tool-output-preview.png",
     "screenshots/abstract-tool-output-preview-640.png",
     "screenshots/pi-simple-team-banner.png",
@@ -43,7 +41,7 @@
   },
   "dependencies": {
     "@giladbarnea/pi-wake": "1.0.15",
-    "soft-skills": "2.1.51"
+    "soft-skills": "2.1.52"
   },
   "bundledDependencies": [
     "@giladbarnea/pi-wake",

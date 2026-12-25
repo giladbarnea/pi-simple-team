@@ -510,10 +510,10 @@ describe("teamListLines", () => {
 			updatedAt: new Date(Date.now() - 12.5 * MINUTE).toISOString(),
 		},
 		{
-			name: "profitability-branch",
+			name: "install-guide-review",
 			state: "dormant",
 			leaseState: "stale",
-			members: [{ name: "branch-a", live: false, canManageOwnTeams: false }],
+			members: [{ name: "writer-a", live: false, canManageOwnTeams: false }],
 			updatedAt: new Date(Date.now() - 6.5 * DAY).toISOString(),
 			expiresAt: new Date(Date.now() + 20.5 * DAY).toISOString(),
 		},

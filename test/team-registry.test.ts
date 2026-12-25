@@ -282,7 +282,7 @@ if (member === "recursive-slow-stop" && sequence === 1) {
 		undefined,
 		extensionContext,
 	);
-	fs.writeFileSync(path.join(root, "descendant-ready"), "1");
+	fs.writeFileSync(path.join(root, "descendant-ready"), "1\n");
 }
 
 
@@ -1872,7 +1872,8 @@ async function startManagedTeam(host: ExtensionHost, root: string): Promise<{ ma
 async function waitForFile(file: string, lineCount: number): Promise<string[]> {
 	const deadline = Date.now() + 10_000;
 	while (true) {
-		const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : [];
+		// A last line without its newline is an append still being written. A file that was only just created is empty.
+		const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(0, -1) : [];
 		if (lines.length >= lineCount) return lines;
 		if (Date.now() > deadline) throw new Error(`Expected ${lineCount} lines in ${path.basename(file)}. Got: ${JSON.stringify(lines)}`);
 		await new Promise((resolve) => setTimeout(resolve, 10));
