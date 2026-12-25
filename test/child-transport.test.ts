@@ -1284,6 +1284,8 @@ describe("unified child runtime", () => {
 			assert.equal(typeof resumed.sessionFile, "string", "The resumed teammate keeps its session file.");
 			assert.equal(resumed.thinking, "xhigh", "The resumed teammate keeps its settings.");
 			assert.deepEqual((result.details?.teammates as JsonRecord[]).map(({ systemPrompt }) => systemPrompt), ["Brief of running.", "Brief of resumed.", "Brief of stopped."], "The terminal row must still get full records.");
+			const { word, phrase } = (result.details?.status as Record<string, JsonRecord>).stopped;
+			assert.deepEqual({ word, phrase }, { word: "stopped", phrase: "Stopped" }, "A teammate that the resume left alone reads as stopped; only a team is dormant.");
 		} finally {
 			await host.shutdown();
 			fake.restore();
@@ -2031,7 +2033,8 @@ describe("Herdr pane teammate ends notify main like background teammate ends", (
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
 			assert.deepEqual(endNotices(host), [`Teammate "visible" on team "pane-kill" (team ID: fake-main-session-id-pane-kill) exited.\nCause: its Pi process ended without shutting down (a crash, a kill, or its pane closed while it worked)\nCheck its pane if it is still open. Use team_resume to restart it.`], "A pane teammate whose process dies must wake main once, like a background teammate's unexpected exit.");
 			const ended = await memberStatus(host, "pane-kill", "visible");
-			assert.deepEqual({ word: ended.word, phrase: ended.phrase }, { word: "stopped", phrase: "Ended without shutting down" }, "A dead pane teammate must not stay idle and live.");
+			assert.deepEqual({ word: ended.word, phrase: ended.phrase }, { word: "stopped", phrase: "Stopped unexpectedly" }, "A dead pane teammate must not stay idle and live.");
+			assert.match((await host.execute("team_log", { targets: ["visible"], kind: ["exit"] })).content[0].text, /stopped unexpectedly/, "The log must say the same as the status.");
 			const resumed = await host.execute("team_resume", { team: "pane-kill", teammates: ["visible"], startIdle: true });
 			assert.equal((resumed.details?.teammates as JsonRecord[]).find((member) => member.name === "visible")?.live, true, "team_resume must be able to restart a pane teammate that died.");
 		} finally {
@@ -2116,7 +2119,7 @@ describe("Herdr pane teammate ends notify main like background teammate ends", (
 			await waitFor(() => lines(fake.eventsPath).some((entry) => entry.type === "late_quit_sent"));
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
 			assert.equal(endNotices(host).length, 1, `Main records a process's end once, whichever signal arrives first. Got: ${JSON.stringify(endNotices(host))}`);
-			assert.equal((await memberStatus(host, "pane-race", "visible")).phrase, "Ended without shutting down", "A callback from a process whose end is recorded changes nothing.");
+			assert.equal((await memberStatus(host, "pane-race", "visible")).phrase, "Stopped unexpectedly", "A callback from a process whose end is recorded changes nothing.");
 		} finally {
 			await host.shutdown();
 			fake.restore();

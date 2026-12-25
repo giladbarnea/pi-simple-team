@@ -515,8 +515,8 @@ function recordAbruptEnd(team: TeamState, teammate: TeammateState, record: Proce
 		teammate.active = false;
 	});
 	teammate.deliveryUrl = undefined;
-	team.statuses.set(teammate.name, status("stopped", "Ended without shutting down"));
-	appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: "ended without shutting down" });
+	team.statuses.set(teammate.name, status("stopped", "Stopped unexpectedly"));
+	appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: "stopped unexpectedly" });
 	persistActiveTeamManifest(team);
 	scheduleEndNotice(team, teammate, "exited", "its Pi process ended without shutting down (a crash, a kill, or its pane closed while it worked)", "Check its pane if it is still open. Use team_resume to restart it.");
 }
@@ -1834,7 +1834,7 @@ function restoreTeamState(owner: symbol, ownerPi: ExtensionAPI, workingChanged: 
 		teammate.contextPercent = member.contextPercent;
 		teammate.alive = false;
 		team.members.set(teammate.name, teammate);
-		team.statuses.set(teammate.name, status("stopped", "Dormant"));
+		team.statuses.set(teammate.name, status("stopped", "Stopped"));
 	}
 	return team;
 }
