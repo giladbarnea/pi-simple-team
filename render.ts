@@ -9,9 +9,9 @@ import { commandExit, plural, renderPendingCall, textContent } from "./render-su
 import { piModelName } from "./model-names.ts";
 import { reminderDueLabels } from "@giladbarnea/pi-wake/presentation";
 import { futureTime, logRowTime, monthDay, relativeTime, timeOfDay, type TeamLogEntry } from "./teamlog.ts";
-import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, inlineFact, notRunning, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
+import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, hasFailed, inlineFact, notRunning, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
 
-export { actorHueToken, notRunning, statusWordToken, type TeammateView };
+export { actorHueToken, hasFailed, notRunning, statusWordToken, type TeammateView };
 
 export interface ThemeLike {
 	bold(text: string): string;
@@ -49,6 +49,8 @@ export interface TeamMessageDetails {
 	to?: string;
 	sentAt: string;
 	message: string;
+	/** The notice of a failed run or of a crashed teammate, drawn red. */
+	failed?: true;
 }
 
 interface TeamLogRenderView {
@@ -75,10 +77,10 @@ type FactTeamLine = { prefix: string; row: FactRow; table: FactTable };
 
 /**
  * A row with a right-aligned part. With `rightFrom`, the right part shows only at that width or wider, so it never clips the left part.
- * With `roomyLeft`, a longer left part takes the place of `left` at widths where it fits whole, with a gap before the right part.
+ * `leftColor` is the color of a left part that a preview draws again. With `roomyLeft`, a longer left part takes the place of `left` at widths where it fits whole, with a gap before the right part.
  */
-type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string; roomyLeft?: string };
-type StatusPreview = (text: string, width: number) => string;
+type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string; leftColor?: string; roomyLeft?: string };
+type StatusPreview = (text: string, width: number, color?: string) => string;
 
 /** A note that wraps under its prefix even in the collapsed view, because clipping would cut off its meaning. */
 type NoteTeamLine = { prefix: string; text: string; wrapsCollapsed: true };
@@ -115,7 +117,7 @@ function rightAlignedLine(line: RightAlignedTeamLine, width: number, preview?: S
 	const leftWidth = Math.max(0, width - visibleLength(rightText));
 	const prefix = line.leftPrefix ?? "";
 	const source = line.roomyLeft !== undefined && visibleLength(line.roomyLeft) + 2 <= leftWidth ? line.roomyLeft : line.left;
-	const left = preview && line.leftPrefix !== undefined ? preview(source, leftWidth - visibleLength(prefix)) : source;
+	const left = preview && line.leftPrefix !== undefined ? preview(source, leftWidth - visibleLength(prefix), line.leftColor) : source;
 	return `${truncateToWidth(`${prefix}${left}`, leftWidth, glyphs().ellipsis, true)}${rightText}`;
 }
 
@@ -237,8 +239,9 @@ export function statusClockTime(timestamp: string, nowMilliseconds = Date.now())
 }
 
 /** A status row's phrase sits on its own line under the facts, with the clock time it was set right-aligned. */
-function statusPhraseLine(theme: ThemeLike, indent: string, status: TeamStatusView): TeamLine {
-	return { leftPrefix: indent, left: status.phrase, right: theme.fg("dim", ` ${statusClockTime(status.updated)}`) };
+function statusPhraseLine(theme: ThemeLike, indent: string, { entry, ...row }: StatusRow): TeamLine {
+	const text = hasFailed(row) ? { left: theme.fg("error", entry.phrase), leftColor: "error" } : { left: entry.phrase };
+	return { leftPrefix: indent, ...text, right: theme.fg("dim", ` ${statusClockTime(entry.updated)}`) };
 }
 
 type StatusRow = FactRow & { entry: TeamStatusView };
@@ -250,7 +253,7 @@ function statusRows(statuses: Record<string, TeamStatusView>, teammates: Record<
 
 /** Each participant's fact row with its status phrase under it, and an empty row before the next participant. Team Status and the /team overlay share it. */
 export function memberRows(theme: ThemeLike, statuses: Record<string, TeamStatusView>, teammates: Record<string, TeammateView> | undefined, roster: string[], indent = ""): TeamLine[] {
-	const below = (row: StatusRow, stem: string, isLast: boolean): TeamLine[] => [statusPhraseLine(theme, stem, row.entry), ...(isLast ? [] : [{ prefix: stem, text: "" }])];
+	const below = (row: StatusRow, stem: string, isLast: boolean): TeamLine[] => [statusPhraseLine(theme, stem, row), ...(isLast ? [] : [{ prefix: stem, text: "" }])];
 	return teammateTree(theme, statusRows(statuses, teammates), roster, below, indent);
 }
 
@@ -680,7 +683,9 @@ export function foldLogEntries(entries: TeamLogEntry[], { includeNonText = true 
 			continue;
 		}
 		if (entry.kind === "stderr" || entry.kind === "exit") {
-			actions.push({ ...base, icon: "warn", iconToken: "warning", action: entry.kind, details: [textDetail(entry.summary)] });
+			actions.push({ ...base, icon: "warn", action: entry.kind, ...(details.crashed
+				? { iconToken: "error", details: [{ style: "loud", token: "error", text: entry.summary }] }
+				: { iconToken: "warning", details: [textDetail(entry.summary)] }) });
 			continue;
 		}
 		actions.push({ ...base, icon: "fail", iconToken: "error", action: "error",
@@ -822,14 +827,18 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView): string[
 }
 
 export function teamMessageLines(theme: ThemeLike, details: TeamMessageDetails, roster: string[] = [], lineLimit = Number.POSITIVE_INFINITY): TeamLine[] {
-	return [teamMessageHeader(theme, details, roster, formatWordCount(details.message)), ...quotedBody(theme, details.message, { lineLimit, barToken: "accent" })];
+	return [teamMessageHeader(theme, details, roster, formatWordCount(details.message)), ...quotedBody(theme, details.message, { lineLimit, barToken: messageToken(details) })];
+}
+
+function messageToken(details: TeamMessageDetails): string {
+	return details.failed ? "error" : "accent";
 }
 
 /** A message's sender, recipient and team, then `trailing`: the chat passes the word count, and the `/team` Messages panel keeps the default sent time. */
 export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[], trailing = relativeTimeText(details.sentAt), selected = false): string {
 	const g = glyphs();
 	return [
-		theme.fg("accent", `${g.diamond} `),
+		theme.fg(messageToken(details), `${g.diamond} `),
 		theme.fg(actorHueToken(details.from, roster), theme.bold(details.from)),
 		theme.fg(selected ? "text" : "muted", ` ${g.arrow} ${details.to ?? "main"}`),
 		theme.fg(selected ? "muted" : "dim", `${g.dot}${details.team}${g.dot}${trailing}`),
@@ -1079,7 +1088,7 @@ export function renderTeamMessage(message: { details?: unknown }, options: { exp
 	const details = message.details as TeamMessageDetails | undefined;
 	if (!details?.from || !details?.team || typeof details.message !== "string") return undefined;
 	if (markdownTheme) {
-		const bar = `  ${theme.fg("accent", glyphs().codeBar)} `;
+		const bar = `  ${theme.fg(messageToken(details), glyphs().codeBar)} `;
 		return new QuotedMarkdownView(teamMessageHeader(theme, details, roster, formatWordCount(details.message)), details.message, bar, markdownTheme, options.expanded, theme);
 	}
 	const lineLimit = options.expanded ? Number.POSITIVE_INFINITY : SEND_PREVIEW_LINES;

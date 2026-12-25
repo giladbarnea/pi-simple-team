@@ -74,6 +74,8 @@ interface ProcessRecord {
 	registered: boolean;
 	stopRequested: boolean;
 	quitReported: boolean;
+	/** The process ended without a stop by main and without shutting down in order. */
+	crashed?: true;
 	/** Set once main has recorded this process's end, so a callback still in flight when it died changes nothing. */
 	ended?: boolean;
 	lifeline?: net.Socket;
@@ -467,18 +469,18 @@ function enqueueDelivery(team: TeamState, from: string, recipient: TeammateState
 	});
 }
 
-/** Wakes the team owner with a runtime notice. */
-function pushOwnerNotice(team: TeamState, notification: string): void {
+/** Wakes the team owner with a runtime notice, which draws red when it reports a failed run or a crash. */
+function pushOwnerNotice(team: TeamState, notification: string, failed?: true): void {
 	team.ownerPi.sendMessage(
-		{ customType: teamMessageType, content: notification, display: true, details: { team: team.name, from: "runtime", sentAt: new Date().toISOString(), message: notification } },
+		{ customType: teamMessageType, content: notification, display: true, details: { team: team.name, from: "runtime", sentAt: new Date().toISOString(), message: notification, failed } },
 		{ deliverAs: "steer", triggerTurn: true },
 	);
 }
 
 /** A failed run or an exit has no sender, so its notice goes to the team owner. A push that throws becomes an error row. */
-function notifyOwner(team: TeamState, teammate: TeammateState, notification: string): void {
+function notifyOwner(team: TeamState, teammate: TeammateState, notification: string, failed?: true): void {
 	try {
-		pushOwnerNotice(team, notification);
+		pushOwnerNotice(team, notification, failed);
 	} catch (error) {
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "error", summary: preview(`Could not notify main about ${teammate.name}: ${error instanceof Error ? error.message : String(error)}`) });
 	}
@@ -498,11 +500,11 @@ function isUnexpectedExit(record: ProcessRecord, code: number | null, signal: No
  * Waits for main's own shutdown to mark the team first, so a signal that reaches main and its teammates together sends nothing.
  */
 function scheduleEndNotice(team: TeamState, teammate: TeammateState, happened: string, cause: string, advice: string): void {
-	const heldUpdate = teammate.processRecord?.heldUpdate;
+	const { heldUpdate, crashed } = teammate.processRecord!;
 	const droppedUpdate = heldUpdate ? `\nIts held settings update (${describeSettings(heldUpdate.requested)}) was not applied. Pass it in teammateUpdates when you resume it.` : "";
 	setTimeout(() => {
 		if (team.stopping || teams.get(team.id ?? team.name) !== team) return;
-		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ${happened}.\nCause: ${cause}\n${advice}${droppedUpdate}`);
+		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ${happened}.\nCause: ${cause}\n${advice}${droppedUpdate}`, crashed);
 	}, exitNoticeGraceMilliseconds).unref();
 }
 
@@ -510,13 +512,14 @@ function scheduleEndNotice(team: TeamState, teammate: TeammateState, happened: s
 function recordAbruptEnd(team: TeamState, teammate: TeammateState, record: ProcessRecord): void {
 	if (record.stopRequested || record.quitReported || record.ended) return;
 	record.ended = true;
+	record.crashed = true;
 	changeWorking(team, teammate, () => {
 		teammate.alive = false;
 		teammate.active = false;
 	});
 	teammate.deliveryUrl = undefined;
 	team.statuses.set(teammate.name, status("stopped", "Stopped unexpectedly"));
-	appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: "stopped unexpectedly" });
+	appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: "stopped unexpectedly", details: { crashed: true } });
 	persistActiveTeamManifest(team);
 	scheduleEndNotice(team, teammate, "exited", "its Pi process ended without shutting down (a crash, a kill, or its pane closed while it worked)", "Check its pane if it is still open. Use team_resume to restart it.");
 }
@@ -653,7 +656,14 @@ function teammateViews(team: TeamState): Record<string, TeammateView> {
 		canManageOwnTeams: teammate.canManageOwnTeams,
 		showOnHerdrPane: teammate.transport === "herdr",
 		contextPercent: teammate.contextPercent,
+		...(teammate.processRecord?.crashed ? { crashed: true } : {}),
 	}]));
+}
+
+/** What a teammate's own Team Status row shows beyond the result its agent gets. */
+function parentStatusView(team: TeamState): JsonRecord {
+	const crashed = [...team.members.values()].filter((teammate) => teammate.processRecord?.crashed).map(({ name }) => [name, { name, crashed: true }]);
+	return { working: workingTeammates(team).length, teammates: Object.fromEntries(crashed) };
 }
 
 /** What /team's zoomed Status shows beyond the teammate row. It stays in main's process. */
@@ -929,9 +939,11 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 			proc.once("close", rejectAfterDrain);
 		}
 		changeWorking(team, teammate, () => { teammate.alive = false; });
+		const unexpected = !team.stopping && isUnexpectedExit(record, code, signal);
+		if (unexpected && !record.quitReported) record.crashed = true;
 		team.statuses.set(teammate.name, status("stopped", `Exited code=${code} signal=${signal}`));
-		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: `exited (code=${code}, signal=${signal})`, details: { code, signal } });
-		if (isUnexpectedExit(record, code, signal)) scheduleEndNotice(team, teammate, "exited", `exited (code=${code}, signal=${signal})`, "Code 143 or 129 means its Pi shut down after SIGTERM or SIGHUP. Check team_log for its last stderr lines. Use team_resume to restart it.");
+		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: `exited (code=${code}, signal=${signal})`, details: { code, signal, crashed: record.crashed } });
+		if (unexpected) scheduleEndNotice(team, teammate, "exited", `exited (code=${code}, signal=${signal})`, "Code 143 or 129 means its Pi shut down after SIGTERM or SIGHUP. Check team_log for its last stderr lines. Use team_resume to restart it.");
 	});
 	appendSpawnLog(team, teammate);
 	return readStartupStderr;
@@ -1538,7 +1550,7 @@ function recordRunOutcome(team: TeamState, teammate: TeammateState, event: JsonR
 		teammate.runFailure = { failure, replaced: current === teammate.runFailure?.failure ? teammate.runFailure.replaced : current };
 		team.statuses.set(teammate.name, failure);
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "error", summary: preview(`${teammate.name} run failed: ${errorMessage}`), details: { error: errorMessage } });
-		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ended its latest run on an error.\nCause: ${errorMessage}\nEarlier steps of that run may have completed. Check the teammate's status and team_log before sending it more work.`);
+		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ended its latest run on an error.\nCause: ${errorMessage}\nEarlier steps of that run may have completed. Check the teammate's status and team_log before sending it more work.`, true);
 		return;
 	}
 	if (event.outcome !== "completed" || !teammate.runFailure) return;
@@ -1668,7 +1680,7 @@ async function handleCallbackRequest(request: http.IncomingMessage, response: ht
 			const phrase = args.phrase as string | undefined;
 			updateStatus(team, from, gerund, phrase);
 			logStatusDeclaration(team, from, gerund, phrase);
-			writeJson(response, 200, { ...teamIdentity(team), status: formatStatus(team), working: workingTeammates(team).length });
+			writeJson(response, 200, { ...teamIdentity(team), status: formatStatus(team), view: parentStatusView(team) });
 			return;
 		}
 

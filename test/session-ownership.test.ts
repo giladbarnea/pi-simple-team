@@ -187,7 +187,7 @@ describe("recursive team oversight", () => {
 				response.end(JSON.stringify(body.tool === "team_context"
 					? { teamName: "parent-team", teamId: "parent-team-id", teammates: [{ name: "lead", teammateId: "lead-id" }, { name: "peer", teammateId: "peer-id" }] }
 					: body.tool === "team_status"
-					? { teamName: "parent-team", status: {}, working: 2 }
+					? { teamName: "parent-team", status: {}, view: { working: 2, teammates: { peer: { name: "peer", crashed: true } } } }
 					: { published: true, teams: [{ teamName: "parent-team", teamId: "parent-team-id", status: {} }] }));
 			})();
 		});
@@ -212,7 +212,7 @@ describe("recursive team oversight", () => {
 			host = new ExtensionHost();
 			await host.execute("team_send_message", { targets: ["peer"], message: "Update the parent team." });
 			const status = await host.executeResult("team_status", { gerund: "coordinating", phrase: "Managing a child team." });
-			assert.deepEqual([status.details, JSON.parse(status.content[0]!.text)], [{ teamName: "parent-team", status: {}, working: 2 }, { teamName: "parent-team", status: {} }], "Main's count of working teammates is for the terminal row, not for the agent.");
+			assert.deepEqual([status.details, JSON.parse(status.content[0]!.text)], [{ teamName: "parent-team", status: {}, working: 2, teammates: { peer: { name: "peer", crashed: true } } }, { teamName: "parent-team", status: {} }], "How many teammates work and which one crashed is for the terminal row, not for the agent.");
 			assert.deepEqual(
 				receivedBodies,
 				[

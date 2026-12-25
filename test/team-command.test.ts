@@ -1682,19 +1682,48 @@ describe("/team picker (issue 83)", () => {
 		}
 	});
 
-	test("draws an errored teammate's phrase in the error token, as the Status panel colors its word; idle, working and stopped stay muted, and only the stopped one's name is dim", async () => {
+	test("draws the phrase of a failed or crashed teammate in the error token; idle, working and stopped stay muted, and only the names of those that do not run are dim", async () => {
 		const host = new TeamCommandHost(40, undefined, tagTheme);
-		const team = pickerTeam("alpha", { builder: "phrase-working", curator: "phrase-idle", stopper: "phrase-stopped", errorer: "phrase-error", failer: "phrase-failed" }, ["builder"]);
+		const team = pickerTeam("alpha", { builder: "phrase-working", curator: "phrase-idle", stopper: "phrase-stopped", crasher: "phrase-crashed", errorer: "phrase-error", failer: "phrase-failed" }, ["builder"]);
 		team.statuses.stopper = { ...team.statuses.stopper!, word: "stopped" };
 		team.statuses.errorer = { ...team.statuses.errorer!, word: "error" };
 		team.statuses.failer = { ...team.statuses.failer!, word: "failed" };
+		team.statuses.crasher = { ...team.statuses.crasher!, word: "stopped" };
 		team.teammates.stopper = { name: "stopper", live: false };
+		team.teammates.crasher = { name: "crasher", live: false, crashed: true };
 		try {
 			await host.openSnapshots(() => [team, pickerTeam("beta", { solo: "phrase-solo" })], (component) => {
 				const lines = component.render(120);
-				for (const phrase of ["phrase-error", "phrase-failed"]) assert.match(rowWith(lines, phrase), new RegExp(`«error:${phrase}»`), `Expected ${phrase} in the error token.`);
+				for (const phrase of ["phrase-error", "phrase-failed", "phrase-crashed"]) assert.match(rowWith(lines, phrase), new RegExp(`«error:${phrase}»`), `Expected ${phrase} in the error token.`);
 				for (const phrase of ["phrase-working", "phrase-idle", "phrase-stopped", "phrase-solo"]) assert.match(rowWith(lines, phrase), new RegExp(`«muted:${phrase}»`), `Expected ${phrase} unchanged, in muted.`);
-				assert.deepEqual([...lines.join("\n").matchAll(/\x1b\[2m«\w+:(.*?)»\x1b\[22m/g)].map((match) => match[1]), ["stopper"], "Dim means that a teammate does not run; one whose last run failed still does.");
+				assert.deepEqual([...lines.join("\n").matchAll(/\x1b\[2m«\w+:(.*?)»\x1b\[22m/g)].map((match) => match[1]), ["stopper", "crasher"], "Dim means that a teammate does not run; one whose last run failed still does.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("inside a team, the status text of a failed or crashed teammate is red, on the dashboard and zoomed", async () => {
+		const redTheme = { ...identityTheme, fg: (token: string, text: string): string => token === "error" ? `\x1b[31m${text}\x1b[39m` : text };
+		const host = new TeamCommandHost(40, undefined, redTheme);
+		const roster = ["runner", "crasher", "stopper"];
+		const team = pickerTeam("alpha", { runner: "phrase-error", crasher: "phrase-crashed", stopper: "phrase-stopped" });
+		team.statuses.runner = { ...team.statuses.runner!, word: "error" };
+		team.teammates.crasher = { name: "crasher", live: false, crashed: true };
+		team.teammates.stopper = { name: "stopper", live: false };
+		team.dossiers = Object.fromEntries(roster.map((name) => [name, { brief: "", firstLogSequence: 1 }]));
+		const redPhrases = (lines: string[]): string[] => [...lines.join("\n").matchAll(/\x1b\[31m(phrase-\w+)/g)].map((match) => match[1]!).sort();
+		try {
+			await host.openSnapshots(() => [team], (component) => {
+				assert.deepEqual(redPhrases(component.render(120)), ["phrase-crashed", "phrase-error"]);
+				component.handleInput?.("\x1b[A");
+				component.handleInput?.("\r");
+				const zoomed = component.render(120);
+				assert.match(zoomed.join("\n"), /Status · 3/);
+				assert.deepEqual(redPhrases(zoomed), ["phrase-crashed", "phrase-error"]);
+				assert.deepEqual(redPhrases(component.render(60)), ["phrase-crashed", "phrase-error"], "Also in the narrow layout.");
+				component.handleInput?.("\u001b");
 				close(component);
 			});
 		} finally {

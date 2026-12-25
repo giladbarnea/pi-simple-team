@@ -200,10 +200,10 @@ function toolResult(payload: JsonRecord): { content: [{ type: "text"; text: stri
 	};
 }
 
-/** The parent team's status after setting this teammate's own. Main also counts the teammates that work, for the terminal row only. */
+/** The parent team's status after setting this teammate's own. Main's `view` part is for the terminal row only. */
 export async function parentTeamStatus(config: ChildRuntimeConfig, params: JsonRecord, signal?: AbortSignal): Promise<ReturnType<typeof toolResult>> {
-	const { working, ...result } = await callParent(config, "team_status", params, signal);
-	return { ...toolResult(result), details: { ...result, working } };
+	const { view, ...result } = await callParent(config, "team_status", params, signal);
+	return { ...toolResult(result), details: { ...result, ...(view as JsonRecord | undefined) } };
 }
 
 function writeJson(response: http.ServerResponse, statusCode: number, payload: JsonRecord): void {

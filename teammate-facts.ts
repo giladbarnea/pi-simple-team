@@ -19,6 +19,8 @@ export interface TeammateView {
 	canManageOwnTeams?: boolean;
 	showOnHerdrPane?: boolean;
 	contextPercent?: number;
+	/** Its process ended without shutting down in order. Its status text is red, like a failed run's. */
+	crashed?: boolean;
 }
 
 /** A teammate row: its view facts plus the status word, when the view shows one. */
@@ -79,6 +81,11 @@ const STATUS_WORD_TOKENS: Record<string, string> = {
  */
 export function statusWordToken(word: string): string {
 	return STATUS_WORD_TOKENS[word.trim().toLowerCase()] ?? "accent";
+}
+
+/** A hard failure, whose status text is red in every view: the last run failed, or the process crashed. */
+export function hasFailed(row: FactRow): boolean {
+	return row.crashed === true || statusWordToken(row.status ?? "") === "error";
 }
 
 export const DIM_SGR_OPEN = "\x1b[2m";

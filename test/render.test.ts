@@ -141,6 +141,18 @@ describe("teamStatusLines", () => {
 		expect(header()).toEndWith("«muted:3 members»");
 	});
 
+	test("draws the status text red after a failed run and for a teammate that stopped unexpectedly", () => {
+		const status = (word: string, phrase: string) => ({ word, phrase, updated: todayAt(9, 5) });
+		const details = {
+			teamName: "demo-team",
+			status: { runner: status("error", "529 Overloaded"), crashed: status("stopped", "Stopped unexpectedly"), closed: status("stopped", "Shut down after SIGHUP") },
+			teammates: { runner: { name: "runner", live: true }, crashed: { name: "crashed", live: false, crashed: true }, closed: { name: "closed", live: false } },
+		};
+		const text = renderTeamToolResult("team_status", { details }, { expanded: false }, taggingTheme, { args: {} }).render(200).join("\n");
+		expect([...text.matchAll(/«error:(.*?)»/g)].map((match) => match[1])).toEqual(["error", "529 Overloaded", "Stopped unexpectedly"]);
+		expect(text).toMatch(/\u001b\[2m«text:crashed»\u001b\[22m +«muted:stopped»/);
+	});
+
 	test("aligns the status word column across rows", () => {
 		const lines = teamStatusLines(identityTheme, "demo-team", statuses).map(teamLineText);
 		const wordColumns = [lines[1]!.indexOf("working"), lines[4]!.indexOf("waiting"), lines[7]!.indexOf("waiting")];
@@ -955,6 +967,12 @@ describe("teamLogLines", () => {
 		expect(lines[1]).toContain("xhigh");
 	});
 
+	test("an unexpected exit is red, and an orderly one stays yellow", () => {
+		const row = (details: object): string => teamLogLines(taggingTheme, logView([logEntry({ kind: "exit", teammate: "reviewer", summary: "how it ended", details: { ...details } })]))[1]!;
+		expect(row({ crashed: true })).toMatch(/«error:▲ *».*«error:how it ended»/);
+		expect(row({})).toMatch(/«warning:▲ *».*«muted:how it ended»/);
+	});
+
 	test("a repeated actor dims", () => {
 		const entries = [
 			logEntry({ sequence: 60, kind: "status", teammate: "reviewer", details: { word: "working", phrase: "a" } }),
@@ -1117,6 +1135,12 @@ describe("renderTeamMessage", () => {
 		const header = renderTeamMessage({ details }, { expanded: false }, taggingTheme, identityMarkdownTheme)!.render(120)[0]!;
 		expect(header).toContain(`«dim:${g.dot}demo${g.dot}7 words»`);
 		expect(header).not.toContain("just now");
+	});
+
+	test.each([undefined, identityMarkdownTheme])("the notice of a hard failure has a red diamond and bar, any other message has the usual ones", (markdownTheme) => {
+		const draw = (failed?: true): string => renderTeamMessage({ details: { team: "demo", from: "runtime", sentAt: new Date().toISOString(), message: "It ended.", failed } }, { expanded: false }, taggingTheme, markdownTheme)!.render(200).join("\n");
+		expect(draw(true).match(/«(error|accent):/g)).toEqual(["«error:", "«error:"]);
+		expect(draw().match(/«(error|accent):/g)).toEqual(["«accent:", "«accent:"]);
 	});
 
 	test("colors the sender from the session roster", () => {
