@@ -2065,8 +2065,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, context) => {
-		const scopedModels = (context as typeof context & { scopedModels?: ReadonlyArray<{ model: ModelReference }> }).scopedModels ?? [];
-		const modelGuidance = formatScopedModelGuidance(scopedModels.map(({ model }) => model));
+		const modelGuidance = formatScopedModelGuidance(context.scopedModels.map(({ model }) => model));
 		registerSharedTool(
 		pi,
 			defineTool({

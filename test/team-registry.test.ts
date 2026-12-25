@@ -213,6 +213,7 @@ const extensionContext = {
 	cwd: process.cwd(),
 	shutdown: () => process.exit(1),
 	...runtimeSettings,
+	scopedModels: [],
 	getContextUsage: () => ({ tokens: 87_000, contextWindow: 272_000, percent: 31.985 }),
 	modelRegistry: { getAvailable: () => [{ provider: "fake", id: "fake-model" }], find: () => undefined },
 	sessionManager: {
