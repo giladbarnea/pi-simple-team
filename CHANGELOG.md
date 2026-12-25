@@ -7,6 +7,7 @@
 - Team List and `/team` dim what doesn't run, and Team List says when a team runs in another session.
 - A stopped teammate that read "Dormant" or "Ended without shutting down" now reads "Stopped" or "Stopped unexpectedly".
 - Team Status now counts the teammates that really work, as `/team` does.
+- A failed run, and a teammate that stopped unexpectedly, now show in red.
 - Resuming a teammate of a large team adds far less to your agent's context: the reply leaves out the other teammates' briefs. `team_list` with `team` still has them.
 
 ## 2.0.66
