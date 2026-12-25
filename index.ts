@@ -251,6 +251,16 @@ function teammateRecord(teammate: TeammateState): TeammateRecord {
 	};
 }
 
+/** @example shortTeammateRow({ ...record, live: false }) // { name, teammateId, model, live: false, active } */
+function shortTeammateRow({ name, teammateId, model, live, active }: TeammateRecord): JsonRecord {
+	return { name, teammateId, model, live, active };
+}
+
+/** @example withoutBrief({ name: "a", systemPrompt: "Review." }) // { name: "a" } */
+function withoutBrief({ systemPrompt: _systemPrompt, ...record }: TeammateRecord): JsonRecord {
+	return record;
+}
+
 /** @example lifecycleInstruction(true).includes("idle") // true */
 function lifecycleInstruction(startIdle: boolean): string {
 	const reminderOffer = "Ask the leader whether they want recurring team progress checks and agree on an interval. Suggest 30-60 minutes for multi-hour work or 15 minutes for work of 1 hour or less. With their agreement, call `schedule_wake` before ending your turn. After each check, arm the next while the team still needs oversight.";
@@ -285,7 +295,7 @@ function compactTeamListRow(manifest: TeamManifest): JsonRecord {
 	const full = fullTeamListRow(manifest);
 	return {
 		teamName: full.teamName, teamId: full.teamId, state: full.state,
-		teammates: (full.teammates as TeammateRecord[]).map(({ name, teammateId, model, live, active }) => ({ name, teammateId, model, live, active })),
+		teammates: (full.teammates as TeammateRecord[]).map(shortTeammateRow),
 	};
 }
 
@@ -2162,7 +2172,8 @@ export default function (pi: ExtensionAPI) {
 						finishMoves(moves, [...team.members.values()].map(({ sessionId }) => sessionId));
 					}
 					await kickoffTeammates(team, [...team.members.values()], Boolean(params.startIdle));
-					return toolResult({ ...lifecycleResult(team), teammates: [...team.members.values()].map((teammate) => ({ ...teammateRecord(teammate), ...(teammate.session ? { contextRestored: teammate.contextRestored } : {}) })) });
+					const records = [...team.members.values()].map((teammate) => ({ ...teammateRecord(teammate), ...(teammate.session ? { contextRestored: teammate.contextRestored } : {}) }));
+					return toolResult({ ...lifecycleResult(team), teammates: records.map(withoutBrief) }, { teammates: records });
 				},
 			}),
 		);
@@ -2347,15 +2358,16 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				await kickoffTeammates(team, starts.map(({ teammate }) => teammate), Boolean(params.startIdle), { instructions: params.resumptionPrompt, emptyRestarts: starts.filter(({ sessionFile }) => sessionFile === undefined).map(({ teammate }) => teammate), settings: updates });
+				const records = [...team.members.values()].map((teammate) => {
+					const resumed = starts.find((start) => start.teammate === teammate);
+					return { ...teammateRecord(teammate), ...(resumed ? { contextRestored: resumed.sessionFile !== undefined } : {}) };
+				});
 				return toolResult({
 					...lifecycleResult(team),
-					teammates: [...team.members.values()].map((teammate) => {
-						const resumed = starts.find((start) => start.teammate === teammate);
-						return { ...teammateRecord(teammate), ...(resumed ? { contextRestored: resumed.sessionFile !== undefined } : {}) };
-					}),
+					teammates: records.map((record) => "contextRestored" in record ? withoutBrief(record) : shortTeammateRow(record)),
 					alreadyActiveTeammates: alreadyLiveTeammates.filter((teammate) => teammateSummary(teammate).active).map(teammateReference),
 					status: formatStatus(team),
-				});
+				}, { teammates: records });
 			},
 		}),
 	);

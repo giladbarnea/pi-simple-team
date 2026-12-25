@@ -1269,6 +1269,43 @@ describe("unified child runtime", () => {
 		}
 	});
 
+	test("resume gives the model a short row for each teammate it did not start, and no briefs", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		try {
+			await host.execute("team_spawn", { teamName: "short-resume", commonPrompt: "Work.", startIdle: true, teammates: ["running", "resumed", "stopped"].map((name) => ({ name, systemPrompt: `Brief of ${name}.`, model: "fake/fake-model" })) });
+			await host.execute("team_shutdown", { team: "short-resume" });
+			await host.execute("team_resume", { team: "short-resume", teammates: ["running"], startIdle: true });
+			const result = await host.execute("team_resume", { team: "short-resume", teammates: ["resumed"], startIdle: true });
+			const [running, resumed, stopped] = JSON.parse(result.content[0].text).teammates as JsonRecord[];
+			assert.doesNotMatch(result.content[0].text, /Brief of|systemPrompt/, "The model must not get any brief.");
+			for (const [row, name, live] of [[running, "running", true], [stopped, "stopped", false]] as const) assert.deepEqual(row, { name, teammateId: row.teammateId, model: "fake/fake-model", live, active: false }, `${name} was not started, so it gets the short row of team_list.`);
+			assert.equal(resumed.contextRestored, false, "The resumed teammate, which never worked, must say that it restarted empty.");
+			assert.equal(typeof resumed.sessionFile, "string", "The resumed teammate keeps its session file.");
+			assert.equal(resumed.thinking, "xhigh", "The resumed teammate keeps its settings.");
+			assert.deepEqual((result.details?.teammates as JsonRecord[]).map(({ systemPrompt }) => systemPrompt), ["Brief of running.", "Brief of resumed.", "Brief of stopped."], "The terminal row must still get full records.");
+		} finally {
+			await host.shutdown();
+			fake.restore();
+		}
+	});
+
+	test("spawn leaves the briefs out of the model's text and keeps them for the terminal row", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		try {
+			const result = await host.execute("team_spawn", { teamName: "short-spawn", commonPrompt: "Work.", startIdle: true, teammates: [{ name: "probe", systemPrompt: "Brief of probe.", model: "fake/fake-model" }] });
+			const [probe] = JSON.parse(result.content[0].text).teammates as JsonRecord[];
+			assert.doesNotMatch(result.content[0].text, /Brief of|systemPrompt/, "The caller has just written the brief.");
+			assert.equal(typeof probe.sessionFile, "string", "The rest of the record stays.");
+			assert.equal(probe.thinking, "xhigh", "The rest of the record stays.");
+			assert.equal((result.details?.teammates as JsonRecord[])[0].systemPrompt, "Brief of probe.", "The expanded terminal row shows the brief.");
+		} finally {
+			await host.shutdown();
+			fake.restore();
+		}
+	});
+
 	test("spawn accepts the reviewed input names and returns one durable teammate identity", async () => {
 		const fake = installFakeCommands();
 		const host = new ExtensionHost();
