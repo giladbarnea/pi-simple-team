@@ -2370,7 +2370,7 @@ export default function (pi: ExtensionAPI) {
 				});
 				return toolResult({
 					...lifecycleResult(team),
-					teammates: records.map((record) => "contextRestored" in record ? withoutBrief(record) : shortTeammateRow(record)),
+					teammates: records.map((record) => "contextRestored" in record ? record : shortTeammateRow(record)),
 					alreadyActiveTeammates: alreadyLiveTeammates.filter((teammate) => teammateSummary(teammate).active).map(teammateReference),
 					status: formatStatus(team),
 				}, { teammates: records });

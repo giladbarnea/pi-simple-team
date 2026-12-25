@@ -77,7 +77,7 @@ Registration also carries the child's runtime facts: the model and thinking leve
 
 The parent records every teammate session ID and absolute session file path before it writes the active manifest. After every teammate registers, the parent publishes startup briefings through their delivery queues. `startIdle: true` stages those briefings without starting work. A partial kickoff failure reports which teammates started and keeps the team available for inspection.
 
-The spawn result returns `teamName`, `teamId`, `started`, the complete roster with a record per teammate, and post-call instructions. Spawn, resume, and `team_list` with `team` share those records, but spawn and resume leave out the brief (`systemPrompt`) for the model; only the terminal row gets it. Each includes resolved configuration, `name`, `teammateId`, `sessionFile`, `live`, and `active`.
+The spawn result returns `teamName`, `teamId`, `started`, the complete roster with a record per teammate, and post-call instructions. Spawn, resume, and `team_list` with `team` share those records, but spawn leaves out the briefs (`systemPrompt`) for the model, which has just written them; the terminal row gets them. Each includes resolved configuration, `name`, `teammateId`, `sessionFile`, `live`, and `active`.
 
 `live` identifies a running runtime. `active` identifies running or queued work. Runtime events and pending delivery counts determine activity independently of teammate-written status prose. `started` is true when any teammate has active work. Idle or no-op lifecycle calls therefore still report existing active work. Lifecycle results and instructions describe the resulting team.
 
@@ -137,7 +137,7 @@ The child reports the latest assistant response, tool result, or model-attribute
 
 With `startIdle: true`, the runtime records the briefing through `pi.sendMessage` with `triggerTurn: false`, even without new instructions. A later ordinary message starts work using that context. Already-running members receive no resume briefing.
 
-Resume returns the complete roster, including already-live and still-stopped teammates, plus whole-team status. Only actually resumed teammates have a record and `contextRestored`; the others have the short row that `team_list` uses. `alreadyActiveTeammates` identifies pre-existing live teammates that have work at return time, including when `startIdle` is true.
+Resume returns the complete roster, including already-live and still-stopped teammates, plus whole-team status. Only actually resumed teammates have a record, with their brief, and `contextRestored`; the others have the short row that `team_list` uses. `alreadyActiveTeammates` identifies pre-existing live teammates that have work at return time, including when `startIdle` is true.
 
 ## CLI options stay with the teammate
 

@@ -1269,7 +1269,7 @@ describe("unified child runtime", () => {
 		}
 	});
 
-	test("resume gives the model a short row for each teammate it did not start, and no briefs", async () => {
+	test("resume gives the model the brief of the teammate it started, and a short row for each other one", async () => {
 		const fake = installFakeCommands();
 		const host = new ExtensionHost();
 		try {
@@ -1278,7 +1278,7 @@ describe("unified child runtime", () => {
 			await host.execute("team_resume", { team: "short-resume", teammates: ["running"], startIdle: true });
 			const result = await host.execute("team_resume", { team: "short-resume", teammates: ["resumed"], startIdle: true });
 			const [running, resumed, stopped] = JSON.parse(result.content[0].text).teammates as JsonRecord[];
-			assert.doesNotMatch(result.content[0].text, /Brief of|systemPrompt/, "The model must not get any brief.");
+			assert.equal(resumed.systemPrompt, "Brief of resumed.", "The resumed teammate keeps its own brief.");
 			for (const [row, name, live] of [[running, "running", true], [stopped, "stopped", false]] as const) assert.deepEqual(row, { name, teammateId: row.teammateId, model: "fake/fake-model", live, active: false }, `${name} was not started, so it gets the short row of team_list.`);
 			assert.equal(resumed.contextRestored, false, "The resumed teammate, which never worked, must say that it restarted empty.");
 			assert.equal(typeof resumed.sessionFile, "string", "The resumed teammate keeps its session file.");

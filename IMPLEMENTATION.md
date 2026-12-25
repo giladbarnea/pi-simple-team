@@ -19,7 +19,7 @@ Spawn, resume, and add start the affected batch after all members register and t
 
 `teammateId` is the Pi session ID. Every input identifying an existing teammate accepts its name or ID in the same field. Messages, context usage, and logs use one `targets` list that also accepts whole teams. The shared resolver handles ambiguity and overlapping selections.
 
-Lifecycle results return complete rosters. `team_list` with `team` returns full teammate records. Spawn returns them without the briefs; so does resume for the teammates it started, with `team_list`'s short row for the others. Add returns lightweight name/ID/live/active records. `live` identifies a running runtime, while `active` identifies running or queued work. Runtime events and delivery counts determine activity. `started` reflects the whole team's activity, including pre-existing work during idle or no-op resume.
+Lifecycle results return complete rosters. `team_list` with `team` returns full teammate records. Spawn returns them without the briefs. Resume returns them for the teammates it started, and `team_list`'s short row for the others. Add returns lightweight name/ID/live/active records. `live` identifies a running runtime, while `active` identifies running or queued work. Runtime events and delivery counts determine activity. `started` reflects the whole team's activity, including pre-existing work during idle or no-op resume.
 
 Message results acknowledge publication and push later failures to the original sender. Descriptions explain invocation; lifecycle and message results carry post-call instructions.
 
