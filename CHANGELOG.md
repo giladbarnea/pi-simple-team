@@ -2,7 +2,7 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
-## Unreleased
+## 2.0.66
 
 - The included communication skills are updated to [`soft-skills`](https://www.npmjs.com/package/soft-skills) 2.1.52. An agent that asks for a review now gives the reviewer only the task and the two commits, without hints about what to look at. The reviewer first asks whether the work could be simpler. Agents load the `peer-review` skill by themselves.
 
