@@ -106,7 +106,7 @@ describe("statusWordToken", () => {
 	test("maps known status words to semantic tokens", () => {
 		expect(statusWordToken("working")).toBe("success");
 		expect(statusWordToken("Waiting")).toBe("warning");
-		expect(statusWordToken("stopped")).toBe("dim");
+		expect(statusWordToken("stopped")).toBe(statusWordToken("dormant"));
 		expect(statusWordToken("error")).toBe("error");
 	});
 

@@ -67,9 +67,9 @@ const STATUS_WORD_TOKENS: Record<string, string> = {
 	dormant: "muted",
 	idle: "muted",
 	spawned: "muted",
+	stopped: "muted",
 	done: "dim",
 	exited: "dim",
-	stopped: "dim",
 	error: "error",
 	failed: "error",
 };
