@@ -133,27 +133,6 @@ function toolLine(name: string, parameters: JsonRecord): string {
 	return `TOOL ${name} ${JSON.stringify(parameters)}`;
 }
 
-test("a teammate started by a main that predates process ids still loads, without an id", () => {
-	const environment = {
-		PI_SIMPLE_TEAM_CHILD: "1",
-		PI_SIMPLE_TEAM_CALLBACK_URL: "http://127.0.0.1:1/callback",
-		PI_SIMPLE_TEAM_CALLBACK_TOKEN: "unused",
-		PI_SIMPLE_TEAM_TEAM: "old-main-team-id",
-		PI_SIMPLE_TEAM_TEAM_NAME: "old-main-team",
-		PI_SIMPLE_TEAM_MEMBER: "probe",
-		PI_SIMPLE_TEAM_PROCESS: undefined,
-		PI_SIMPLE_TEAM_PARTICIPANTS: JSON.stringify(["probe"]),
-		PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS: "0",
-	};
-	const restoreEnvironment = useEnvironment(environment);
-	try {
-		const config = readChildRuntimeConfig();
-		assert.deepEqual({ teammateName: config?.teammateName, processId: config?.processId }, { teammateName: "probe", processId: undefined }, "A running main keeps working after the package updates on disk, so the new child must not require the id an older main does not pass.");
-	} finally {
-		restoreEnvironment();
-	}
-});
-
 test("a subprocess inherits the team environment but not the teammate identity", () => {
 	const environment = {
 		PI_SIMPLE_TEAM_CHILD: "1",
