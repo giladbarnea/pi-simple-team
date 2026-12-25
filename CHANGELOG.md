@@ -4,7 +4,9 @@
 
 ## Unreleased
 
-- Resuming a teammate of a large team now adds far less to your agent's context: the `team_resume` reply leaves out the briefs, and gives teammates it did not start only a short row. `team_spawn` no longer repeats the briefs either. `team_list` with `team` still returns the full records.
+- Team List and `/team` dim what doesn't run, and Team List says when a team runs in another session.
+- A stopped teammate that read "Dormant" or "Ended without shutting down" now reads "Stopped" or "Stopped unexpectedly".
+- Resuming a teammate of a large team adds far less to your agent's context: the reply leaves out everyone's briefs. `team_list` with `team` still has them.
 
 ## 2.0.66
 
