@@ -325,7 +325,7 @@ class TeamOverviewOverlay implements Component {
 			muted(`Created ${relativeTimeText(team.created)}`),
 			muted(`${team.roster.length} teammate${team.roster.length === 1 ? "" : "s"}`),
 		];
-		if (team.working) metadata.push(`${this.theme.fg("accent", team.working.pulse)} ${muted(`${team.working.names.length} working`)}`);
+		if (team.working) metadata.push(`${this.theme.fg("accent", team.working.pulse)} ${this.theme.fg("success", `${team.working.names.length} working`)}`);
 		metadata.push(muted(hint));
 		const title = breadcrumb ? `Team: ${team.name} ${glyphs().chevron} ${breadcrumb}` : `Team: ${team.name}`;
 		return this.region(this.theme.fg("accent", this.theme.bold(title)), [metadata.join(muted(" · "))], contentWidth, headerHeight);

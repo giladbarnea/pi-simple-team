@@ -200,6 +200,12 @@ function toolResult(payload: JsonRecord): { content: [{ type: "text"; text: stri
 	};
 }
 
+/** The parent team's status after setting this teammate's own. Main also counts the teammates that work, for the terminal row only. */
+export async function parentTeamStatus(config: ChildRuntimeConfig, params: JsonRecord, signal?: AbortSignal): Promise<ReturnType<typeof toolResult>> {
+	const { working, ...result } = await callParent(config, "team_status", params, signal);
+	return { ...toolResult(result), details: { ...result, working } };
+}
+
 function writeJson(response: http.ServerResponse, statusCode: number, payload: JsonRecord): void {
 	const body = JSON.stringify(payload);
 	response.writeHead(statusCode, {
@@ -469,7 +475,7 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 				phrase: Type.Optional(Type.String({ description: "Short status phrase. Verb-oriented." })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal) {
-				return toolResult(await callParent(config, "team_status", params, signal));
+				return parentTeamStatus(config, params, signal);
 			},
 		}),
 	);

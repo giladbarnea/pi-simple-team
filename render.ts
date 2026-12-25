@@ -254,10 +254,8 @@ export function memberRows(theme: ThemeLike, statuses: Record<string, TeamStatus
 	return teammateTree(theme, statusRows(statuses, teammates), roster, below, indent);
 }
 
-export function teamStatusLines(theme: ThemeLike, team: string, statuses: Record<string, TeamStatusView>, roster: string[] = [], teammates?: Record<string, TeammateView>): TeamLine[] {
-	const members = Object.values(statuses);
-	const workingCount = members.filter((member) => statusWordToken(member.word) === "success").length;
-	const stats = [theme.fg("muted", plural(members.length, "member"))];
+export function teamStatusLines(theme: ThemeLike, team: string, statuses: Record<string, TeamStatusView>, roster: string[] = [], teammates?: Record<string, TeammateView>, workingCount = 0): TeamLine[] {
+	const stats = [theme.fg("muted", plural(Object.keys(statuses).length, "member"))];
 	if (workingCount > 0) stats.push(theme.fg("success", `${workingCount} working`));
 	return [headerLine(theme, "Team Status", theme.fg("accent", team), stats), ...memberRows(theme, statuses, teammates, roster)];
 }
@@ -998,7 +996,7 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 	}
 	if (tool === "team_status") {
 		if (details.teams) return allTeamsStatusLines(theme, details.teams as Array<{ teamName: string; status: Record<string, TeamStatusView>; teammates?: Record<string, TeammateView> }>, roster);
-		return teamStatusLines(theme, String(details.teamName), details.status as Record<string, TeamStatusView>, roster, details.teammates as Record<string, TeammateView> | undefined);
+		return teamStatusLines(theme, String(details.teamName), details.status as Record<string, TeamStatusView>, roster, details.teammates as Record<string, TeammateView> | undefined, details.working as number | undefined);
 	}
 	if (tool === "team_log") {
 		const filters = (details.filters ?? {}) as Record<string, unknown>;

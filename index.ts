@@ -17,7 +17,7 @@ import { pendingWakeCount } from "@giladbarnea/pi-wake/records";
 import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
 import { composeReattachmentMessage, composeReloadMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
-import { callParent, isInertTeamCopy, parentTeam, readChildRuntimeConfig, registerChildTools, sendToParentTeam } from "./child-tools.ts";
+import { isInertTeamCopy, parentTeam, parentTeamStatus, readChildRuntimeConfig, registerChildTools, sendToParentTeam } from "./child-tools.ts";
 import { registerSharedTool } from "./shared-renderers.ts";
 import {
 	canonicalProjectDirectory,
@@ -1668,7 +1668,7 @@ async function handleCallbackRequest(request: http.IncomingMessage, response: ht
 			const phrase = args.phrase as string | undefined;
 			updateStatus(team, from, gerund, phrase);
 			logStatusDeclaration(team, from, gerund, phrase);
-			writeJson(response, 200, { ...teamIdentity(team), status: formatStatus(team) });
+			writeJson(response, 200, { ...teamIdentity(team), status: formatStatus(team), working: workingTeammates(team).length });
 			return;
 		}
 
@@ -2715,10 +2715,10 @@ export default function (pi: ExtensionAPI) {
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal) {
 				if (childRuntimeConfig && !params.team) {
-					return toolResult(await callParent(childRuntimeConfig, "team_status", {
+					return parentTeamStatus(childRuntimeConfig, {
 						...(params.gerund === undefined ? {} : { gerund: params.gerund }),
 						...(params.phrase === undefined ? {} : { phrase: params.phrase }),
-					}, signal));
+					}, signal);
 				}
 				if (!params.team && params.gerund === undefined && params.phrase === undefined) {
 					const ownedTeams = [...teams.values()].filter((team) => team.owner === owner);
@@ -2728,7 +2728,7 @@ export default function (pi: ExtensionAPI) {
 				const team = resolveTeam(owner, params.team);
 				updateStatus(team, "main", params.gerund, params.phrase);
 				logStatusDeclaration(team, "main", params.gerund, params.phrase);
-				return toolResult({ ...teamIdentity(team), status: formatStatus(team) }, { teammates: teammateViews(team) });
+				return toolResult({ ...teamIdentity(team), status: formatStatus(team) }, { teammates: teammateViews(team), working: workingTeammates(team).length });
 			},
 		}),
 	);

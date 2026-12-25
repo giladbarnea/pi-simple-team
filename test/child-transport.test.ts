@@ -571,7 +571,7 @@ test("the /team header shares actual activity and the editor pulse without a sec
 	const gate = startHeldDeliveryGate();
 	const command = host.commands.get("team");
 	const teammate = (name: string) => ({ name, systemPrompt: "Work.", model: "fake/fake-model" });
-	const theme = { bold: (text: string) => text, fg: (token: string, text: string) => token === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	const theme = { bold: (text: string) => text, fg: (token: string, text: string) => token === "accent" ? `\x1b[36m${text}\x1b[39m` : token === "success" ? `<success>${text}</success>` : text };
 	let overlay: Component | undefined;
 	const timers = spyOn(globalThis, "setInterval");
 	const cleared = spyOn(globalThis, "clearInterval");
@@ -595,8 +595,9 @@ test("the /team header shares actual activity and the editor pulse without a sec
 			const editorFrame = pane.lines(100, true).join("").match(pulse)?.[1];
 			assert.ok(editorFrame, `Expected an accented editor pulse: ${state}`);
 			const text = header();
-			assert.match(stripVTControlCharacters(text), new RegExp(` · ${editorFrame} ${count} working · `), `Header count and phase: ${state}`);
+			assert.match(stripVTControlCharacters(text).replace(/<\/?success>/g, ""), new RegExp(` · ${editorFrame} ${count} working · `), `Header count and phase: ${state}`);
 			assert.equal(text.match(pulse)?.[1], editorFrame, `Header pulse uses the same accent and frame: ${state}`);
+			assert.ok(text.includes(`<success>${count} working</success>`), `The count is green, as in Team Status: ${state}`);
 		};
 		const checkIdle = (): void => {
 			assert.deepEqual(pane.lines(), []);
@@ -617,6 +618,9 @@ test("the /team header shares actual activity and the editor pulse without a sec
 		checkActivity(2, "same two teammates on the next pulse frame");
 		assert.deepEqual(timers.mock.calls.slice(beforeOpening).map((call) => call[1]), [500, 320], "Both views rely on one 320 ms pulse and the unchanged 500 ms overlay interval.");
 		const pulseTimer = timers.mock.results[beforeOpening + 1]?.value;
+		const statusResult = await host.execute("team_status", { team: "header-count" });
+		assert.equal(statusResult.details?.working, 2, "Team Status counts the same teammates as /team, not the ones whose status word says so.");
+		assert.equal("working" in JSON.parse(statusResult.content[0].text), false, "The count is for the terminal row; the agent's result stays as it was.");
 
 		const running = readyRecord(fake.eventsPath, "running");
 		assert.ok(running, "Find the fixture-owned worker process before stopping it.");

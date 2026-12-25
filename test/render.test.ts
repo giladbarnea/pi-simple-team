@@ -126,13 +126,19 @@ describe("teamStatusLines", () => {
 		const lines = teamStatusLines(identityTheme, "demo-team", statuses).map(teamLineText);
 		expect(lines).toHaveLength(9);
 		expect(lines[0]).toContain("Team Status demo-team");
-		expect(lines[0]).toContain("3 members");
-		expect(lines[0]).toContain("1 working");
+		expect(lines[0]).toEndWith("3 members");
 		expect(lines[1]).toContain(g.tree.mid.trim());
 		expect(lines[2]).toContain("Running gates");
 		expect(lines[3]).toBe(`  ${g.tree.stem.trim()}`);
 		expect(lines[7]).toContain(g.tree.last.trim());
 		expect(lines[8]).toContain("Standing by");
+	});
+
+	test("counts the teammates that really work, whatever their own status words say", () => {
+		const header = (working?: number): string => renderTeamToolResult("team_status", { details: { teamName: "demo-team", status: statuses, working } }, { expanded: false }, taggingTheme, { args: {} }).render(200)[0]!;
+		expect(header(2)).toEndWith("«success:2 working»");
+		expect(header(0)).toEndWith("«muted:3 members»");
+		expect(header()).toEndWith("«muted:3 members»");
 	});
 
 	test("aligns the status word column across rows", () => {
