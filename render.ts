@@ -1016,7 +1016,7 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 		if (details.nextCursor) lines.push(theme.fg("muted", `  Older events: cursor "${details.nextCursor}"`));
 		return lines;
 	}
-	return teamShutdownLines(theme, String(details.teamName), (details.agentContext ?? details.teammates) as AgentContextView[], roster);
+	return teamShutdownLines(theme, String(details.teamName), details.agentContext as AgentContextView[], roster);
 }
 
 export function renderTeamToolCall(tool: TeamToolName, args: Record<string, unknown>, theme: ThemeLike, context: ToolRenderContextLike, roster: string[] = []) {
