@@ -427,17 +427,6 @@ describe("normalizeChildEvent (child agent/tool lifecycle normalization)", () =>
 		}
 	});
 
-	test("maps extension_error to an error entry", () => {
-		const entry = normalizeChildEvent("demo-team", "Implementer", {
-			type: "extension_error",
-			extensionPath: "/path/to/extension.ts",
-			event: "tool_call",
-			error: "boom",
-		});
-		expect(entry?.kind).toBe("error");
-		expect(entry?.summary).toContain("boom");
-	});
-
 	test("drops noisy event types that should not be logged in MVP", () => {
 		for (const type of ["message_update", "turn_start", "turn_end", "message_start", "message_end", "response", "queue_update"]) {
 			expect(normalizeChildEvent("demo-team", "Implementer", { type })).toBeUndefined();

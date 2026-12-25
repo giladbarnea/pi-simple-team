@@ -324,16 +324,5 @@ export function normalizeChildEvent(team: string, teammate: string, event: Recor
 		};
 	}
 
-	if (type === "extension_error") {
-		return {
-			team,
-			teammate,
-			direction: "runtime",
-			kind: "error",
-			summary: `${teammate} extension error: ${preview(event.error)}`,
-			details: { extensionPath: event.extensionPath, event: event.event, error: event.error },
-		};
-	}
-
 	return undefined;
 }
