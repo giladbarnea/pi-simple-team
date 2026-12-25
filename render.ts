@@ -787,7 +787,7 @@ export function logBodyRows(theme: ThemeLike, actions: LogAction[], roster: stri
 	return layoutLogRows(actions, nowMilliseconds).map((row) => row.render(theme, roster));
 }
 
-function filterStats(theme: ThemeLike, filters: Record<string, unknown>, roster: string[]): string[] {
+function filterStats(theme: ThemeLike, filters: Record<string, unknown>): string[] {
 	const stats: string[] = [];
 	for (const [key, value] of Object.entries(filters)) {
 		const displayValue = Array.isArray(value) ? value.join(",") : value;
@@ -795,10 +795,6 @@ function filterStats(theme: ThemeLike, filters: Record<string, unknown>, roster:
 		if (key === "since") {
 			const parsed = Date.parse(displayValue);
 			stats.push(theme.fg("borderMuted", `since ${Number.isFinite(parsed) ? timeOfDay(parsed) : displayValue}`));
-			continue;
-		}
-		if (key === "teammate") {
-			stats.push(`${theme.fg("borderMuted", "teammate=")}${theme.fg(actorHueToken(displayValue, roster), displayValue)}`);
 			continue;
 		}
 		stats.push(theme.fg("borderMuted", `${key}=${displayValue}`));
@@ -812,7 +808,7 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView): string[
 	const stats = [
 		theme.fg("muted", plural(actions.length, "action")),
 		theme.fg("muted", view.returned === view.totalMatched ? plural(view.returned, "event") : `${view.returned} of ${view.totalMatched} events`),
-		...filterStats(theme, view.filters ?? {}, view.roster ?? []),
+		...filterStats(theme, view.filters ?? {}),
 	];
 	const header = headerLine(theme, "Team Log", theme.fg("accent", view.team), stats);
 	if (view.entries.length === 0) return [header, `${LOG_ROW_INDENT}${theme.fg("muted", "no matching events")}`];

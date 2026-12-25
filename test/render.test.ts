@@ -971,12 +971,6 @@ describe("teamLogLines", () => {
 		expect(lines.at(-1)).toContain('cursor "before:70"');
 	});
 
-	test("colors a teammate filter from the session roster", () => {
-		const entries = [logEntry({ teammate: "reviewer" })];
-		const lines = teamLogLines(taggingTheme, logView(entries, { filters: { teammate: "reviewer" } }));
-		expect(lines[0]).toContain("«borderMuted:teammate=»«customMessageLabel:reviewer»");
-	});
-
 	test("renders an empty state row when nothing matched", () => {
 		const lines = teamLogLines(identityTheme, { team: "demo-team", entries: [], totalMatched: 0, returned: 0 });
 		expect(lines).toHaveLength(2);

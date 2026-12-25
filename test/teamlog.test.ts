@@ -182,14 +182,6 @@ describe("filterTeamLog", () => {
 		}),
 	];
 
-	test("filters by teammate", () => {
-		expect(filterTeamLog(entries, { teammate: "Implementer" }).map((entry) => entry.sequence)).toEqual([1, 3]);
-	});
-
-	test("returns zero rows for an unknown teammate rather than throwing", () => {
-		expect(filterTeamLog(entries, { teammate: "Ghost" })).toEqual([]);
-	});
-
 	test("filters by kind", () => {
 		expect(filterTeamLog(entries, { kind: ["status"] }).map((entry) => entry.sequence)).toEqual([2]);
 	});
@@ -218,7 +210,7 @@ describe("filterTeamLog", () => {
 	});
 
 	test("combines filters with AND semantics", () => {
-		expect(filterTeamLog(entries, { teammate: "Implementer", kind: ["status", "error"] }).map((entry) => entry.sequence)).toEqual([3]);
+		expect(filterTeamLog(entries, { search: "implementer", kind: ["status", "error"] }).map((entry) => entry.sequence)).toEqual([3]);
 	});
 });
 
