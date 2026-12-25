@@ -9,6 +9,7 @@
 - Team Status now counts the teammates that really work, as `/team` does.
 - A failed run, and a teammate that stopped unexpectedly, now show in red.
 - Resuming a teammate of a large team adds far less to your agent's context: the reply leaves out the other teammates' briefs. `team_list` with `team` still has them.
+- `schedule_wake` now tells agents that a fork doesn't inherit their wakes. This comes from [Pi Wake](https://github.com/giladbarnea/pi-wake), which is included.
 
 ## 2.0.66
 
