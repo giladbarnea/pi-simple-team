@@ -571,7 +571,7 @@ test("the /team header shares actual activity and the editor pulse without a sec
 	const gate = startHeldDeliveryGate();
 	const command = host.commands.get("team");
 	const teammate = (name: string) => ({ name, systemPrompt: "Work.", model: "fake/fake-model" });
-	const theme = { bold: (text: string) => text, fg: (token: string, text: string) => token === "accent" ? `\x1b[36m${text}\x1b[39m` : text };
+	const theme = { bold: (text: string) => text, fg: (token: string, text: string) => token === "accent" ? `\x1b[36m${text}\x1b[39m` : token === "success" ? `<success>${text}</success>` : text };
 	let overlay: Component | undefined;
 	const timers = spyOn(globalThis, "setInterval");
 	const cleared = spyOn(globalThis, "clearInterval");
@@ -595,8 +595,9 @@ test("the /team header shares actual activity and the editor pulse without a sec
 			const editorFrame = pane.lines(100, true).join("").match(pulse)?.[1];
 			assert.ok(editorFrame, `Expected an accented editor pulse: ${state}`);
 			const text = header();
-			assert.match(stripVTControlCharacters(text), new RegExp(` · ${editorFrame} ${count} working · `), `Header count and phase: ${state}`);
+			assert.match(stripVTControlCharacters(text).replace(/<\/?success>/g, ""), new RegExp(` · ${editorFrame} ${count} working · `), `Header count and phase: ${state}`);
 			assert.equal(text.match(pulse)?.[1], editorFrame, `Header pulse uses the same accent and frame: ${state}`);
+			assert.ok(text.includes(`<success>${count} working</success>`), `The count is green, as in Team Status: ${state}`);
 		};
 		const checkIdle = (): void => {
 			assert.deepEqual(pane.lines(), []);
@@ -617,6 +618,9 @@ test("the /team header shares actual activity and the editor pulse without a sec
 		checkActivity(2, "same two teammates on the next pulse frame");
 		assert.deepEqual(timers.mock.calls.slice(beforeOpening).map((call) => call[1]), [500, 320], "Both views rely on one 320 ms pulse and the unchanged 500 ms overlay interval.");
 		const pulseTimer = timers.mock.results[beforeOpening + 1]?.value;
+		const statusResult = await host.execute("team_status", { team: "header-count" });
+		assert.equal(statusResult.details?.working, 2, "Team Status counts the same teammates as /team, not the ones whose status word says so.");
+		assert.equal("working" in JSON.parse(statusResult.content[0].text), false, "The count is for the terminal row; the agent's result stays as it was.");
 
 		const running = readyRecord(fake.eventsPath, "running");
 		assert.ok(running, "Find the fixture-owned worker process before stopping it.");
@@ -1269,6 +1273,45 @@ describe("unified child runtime", () => {
 		}
 	});
 
+	test("resume gives the model the brief of the teammate it started, and a short row for each other one", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		try {
+			await host.execute("team_spawn", { teamName: "short-resume", commonPrompt: "Work.", startIdle: true, teammates: ["running", "resumed", "stopped"].map((name) => ({ name, systemPrompt: `Brief of ${name}.`, model: "fake/fake-model" })) });
+			await host.execute("team_shutdown", { team: "short-resume" });
+			await host.execute("team_resume", { team: "short-resume", teammates: ["running"], startIdle: true });
+			const result = await host.execute("team_resume", { team: "short-resume", teammates: ["resumed"], startIdle: true });
+			const [running, resumed, stopped] = JSON.parse(result.content[0].text).teammates as JsonRecord[];
+			assert.equal(resumed.systemPrompt, "Brief of resumed.", "The resumed teammate keeps its own brief.");
+			for (const [row, name, live] of [[running, "running", true], [stopped, "stopped", false]] as const) assert.deepEqual(row, { name, teammateId: row.teammateId, model: "fake/fake-model", live, active: false }, `${name} was not started, so it gets the short row of team_list.`);
+			assert.equal(resumed.contextRestored, false, "The resumed teammate, which never worked, must say that it restarted empty.");
+			assert.equal(typeof resumed.sessionFile, "string", "The resumed teammate keeps its session file.");
+			assert.equal(resumed.thinking, "xhigh", "The resumed teammate keeps its settings.");
+			assert.deepEqual((result.details?.teammates as JsonRecord[]).map(({ systemPrompt }) => systemPrompt), ["Brief of running.", "Brief of resumed.", "Brief of stopped."], "The terminal row must still get full records.");
+			const { word, phrase } = (result.details?.status as Record<string, JsonRecord>).stopped;
+			assert.deepEqual({ word, phrase }, { word: "stopped", phrase: "Stopped" }, "A teammate that the resume left alone reads as stopped; only a team is dormant.");
+		} finally {
+			await host.shutdown();
+			fake.restore();
+		}
+	});
+
+	test("spawn leaves the briefs out of the model's text and keeps them for the terminal row", async () => {
+		const fake = installFakeCommands();
+		const host = new ExtensionHost();
+		try {
+			const result = await host.execute("team_spawn", { teamName: "short-spawn", commonPrompt: "Work.", startIdle: true, teammates: [{ name: "probe", systemPrompt: "Brief of probe.", model: "fake/fake-model" }] });
+			const [probe] = JSON.parse(result.content[0].text).teammates as JsonRecord[];
+			assert.doesNotMatch(result.content[0].text, /Brief of|systemPrompt/, "The caller has just written the brief.");
+			assert.equal(typeof probe.sessionFile, "string", "The rest of the record stays.");
+			assert.equal(probe.thinking, "xhigh", "The rest of the record stays.");
+			assert.equal((result.details?.teammates as JsonRecord[])[0].systemPrompt, "Brief of probe.", "The expanded terminal row shows the brief.");
+		} finally {
+			await host.shutdown();
+			fake.restore();
+		}
+	});
+
 	test("spawn accepts the reviewed input names and returns one durable teammate identity", async () => {
 		const fake = installFakeCommands();
 		const host = new ExtensionHost();
@@ -1417,6 +1460,7 @@ describe("unified child runtime", () => {
 			const errorRows = (await logRows()).filter((entry) => entry.kind === "error");
 			assert.deepEqual(errorRows.map((entry) => entry.summary), ["probe run failed: 400: quota fixture"], "The log must record the failed run once with the provider's message.");
 			assert.deepEqual(host.messages.map((message) => message.content), [`Teammate "probe" on team "failed-run" (team ID: fake-main-session-id-failed-run) ended its latest run on an error.\nCause: 400: quota fixture\nEarlier steps of that run may have completed. Check the teammate's status and team_log before sending it more work.`], "A failed run must wake main once with the provider's message.");
+			assert.equal((host.messages[0]!.details as JsonRecord).failed, true, "The notice of a failed run draws red.");
 			await host.execute("team_send_message", { targets: ["probe"], message: "cancel-this-run" });
 			await waitFor(() => acknowledgedSettlements() === 2);
 			assert.deepEqual(await probeStatus(), failed, "A cancelled run must neither clear the failure nor replace its message.");
@@ -1793,6 +1837,18 @@ function startExitGate(): { url: string; release: () => void; close: () => void 
 
 
 const exitNotices = (host: ExtensionHost): string[] => host.messages.map((message) => String(message.content)).filter((content) => content.includes(") exited.\nCause:"));
+/** Which of a teammate's end notice, log row and status main marks as a hard failure, for the terminal only. */
+async function failureMarks(host: ExtensionHost, team: string, name: string): Promise<{ notice: boolean; log: boolean; status: boolean }> {
+	const status = await host.execute("team_status", { team });
+	const log = await host.execute("team_log", { targets: [team], kind: ["exit"] });
+	for (const { content } of [status, log]) assert.doesNotMatch(content[0].text, /crashed|"failed"/, "The agent's results stay as they were.");
+	const exit = (log.details?.entries as JsonRecord[]).find((entry) => entry.teammate === name);
+	return {
+		notice: host.messages.some((message) => (message.details as JsonRecord).failed === true),
+		log: (exit?.details as JsonRecord | undefined)?.crashed === true,
+		status: (status.details?.teammates as Record<string, JsonRecord>)[name]!.crashed === true,
+	};
+}
 const reportedQuit = (eventsPath: string): boolean => lines(eventsPath).some((entry) => entry.type === "parent" && entry.tool === "event" && ((entry.args as JsonRecord).event as JsonRecord).type === "session_shutdown");
 const receivedMessage = (eventsPath: string, message: string): boolean => lines(eventsPath).some((entry) => entry.type === "delivery" && ((entry.body as JsonRecord).args as JsonRecord).message === message);
 const receivedSigterm = (eventsPath: string, member: string): boolean => lines(eventsPath).some((entry) => entry.type === "sigterm" && entry.member === member);
@@ -1807,6 +1863,7 @@ describe("unexpected background-teammate exits notify main", () => {
 			await host.execute("team_send_message", { targets: ["y"], message: "exit-now" });
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
 			assert.deepEqual(exitNotices(host), [`Teammate "y" on team "exits" (team ID: fake-main-session-id-exits) exited.\nCause: exited (code=7, signal=null)\nCode 143 or 129 means its Pi shut down after SIGTERM or SIGHUP. Check team_log for its last stderr lines. Use team_resume to restart it.`], "A registered teammate that exits on its own must wake main once.");
+			assert.deepEqual(await failureMarks(host, "exits", "y"), { notice: true, log: true, status: true });
 			process.env.PI_SIMPLE_TEAM_TEST_DIE_BEFORE_REGISTER_MEMBER = "y";
 			await assert.rejects(host.execute("team_resume", { team: "exits", teammates: ["y"], startIdle: true }), /exited \(code=3/, "The fixture's resumed teammate must die before it registers.");
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
@@ -1994,9 +2051,12 @@ describe("Herdr pane teammate ends notify main like background teammate ends", (
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
 			assert.deepEqual(endNotices(host), [`Teammate "visible" on team "pane-kill" (team ID: fake-main-session-id-pane-kill) exited.\nCause: its Pi process ended without shutting down (a crash, a kill, or its pane closed while it worked)\nCheck its pane if it is still open. Use team_resume to restart it.`], "A pane teammate whose process dies must wake main once, like a background teammate's unexpected exit.");
 			const ended = await memberStatus(host, "pane-kill", "visible");
-			assert.deepEqual({ word: ended.word, phrase: ended.phrase }, { word: "stopped", phrase: "Ended without shutting down" }, "A dead pane teammate must not stay idle and live.");
+			assert.deepEqual({ word: ended.word, phrase: ended.phrase }, { word: "stopped", phrase: "Stopped unexpectedly" }, "A dead pane teammate must not stay idle and live.");
+			assert.match((await host.execute("team_log", { targets: ["visible"], kind: ["exit"] })).content[0].text, /stopped unexpectedly/, "The log must say the same as the status.");
+			assert.deepEqual(await failureMarks(host, "pane-kill", "visible"), { notice: true, log: true, status: true });
 			const resumed = await host.execute("team_resume", { team: "pane-kill", teammates: ["visible"], startIdle: true });
 			assert.equal((resumed.details?.teammates as JsonRecord[]).find((member) => member.name === "visible")?.live, true, "team_resume must be able to restart a pane teammate that died.");
+			assert.equal((await failureMarks(host, "pane-kill", "visible")).status, false, "A teammate that runs again has no failure.");
 		} finally {
 			await host.shutdown();
 			fake.restore();
@@ -2014,6 +2074,7 @@ describe("Herdr pane teammate ends notify main like background teammate ends", (
 			assert.deepEqual(endNotices(host), [`Teammate "closed" on team "pane-quit" (team ID: fake-main-session-id-pane-quit) shut down after SIGHUP.\nCause: its Pi received SIGHUP and shut down in order. Its pane may have been closed on purpose.\nUse team_resume to restart it if you still need it.`], "A signal shutdown must read as a neutral end, once. A self-quit must send nothing.");
 			const closed = await memberStatus(host, "pane-quit", "closed");
 			assert.deepEqual({ word: closed.word, phrase: closed.phrase }, { word: "stopped", phrase: "Shut down after SIGHUP" }, "The status must name the signal without calling it an error.");
+			assert.deepEqual(await failureMarks(host, "pane-quit", "closed"), { notice: false, log: false, status: false }, "An orderly stop is no failure in any view.");
 			assert.equal((await memberStatus(host, "pane-quit", "quitter")).phrase, "Session shut down", "A self-quit keeps its existing status.");
 		} finally {
 			await host.shutdown();
@@ -2079,7 +2140,7 @@ describe("Herdr pane teammate ends notify main like background teammate ends", (
 			await waitFor(() => lines(fake.eventsPath).some((entry) => entry.type === "late_quit_sent"));
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
 			assert.equal(endNotices(host).length, 1, `Main records a process's end once, whichever signal arrives first. Got: ${JSON.stringify(endNotices(host))}`);
-			assert.equal((await memberStatus(host, "pane-race", "visible")).phrase, "Ended without shutting down", "A callback from a process whose end is recorded changes nothing.");
+			assert.equal((await memberStatus(host, "pane-race", "visible")).phrase, "Stopped unexpectedly", "A callback from a process whose end is recorded changes nothing.");
 		} finally {
 			await host.shutdown();
 			fake.restore();

@@ -17,7 +17,7 @@ import { pendingWakeCount } from "@giladbarnea/pi-wake/records";
 import { resolveSessionAttachment } from "./session-attachment.ts";
 import { composeTeamBriefing } from "./team-briefing.ts";
 import { composeReattachmentMessage, composeReloadMessage, composeResumptionMessage, composeSettingsMessage, type Reattachment } from "./resume-message.ts";
-import { callParent, isInertTeamCopy, parentTeam, readChildRuntimeConfig, registerChildTools, sendToParentTeam } from "./child-tools.ts";
+import { isInertTeamCopy, parentTeam, parentTeamStatus, readChildRuntimeConfig, registerChildTools, sendToParentTeam } from "./child-tools.ts";
 import { registerSharedTool } from "./shared-renderers.ts";
 import {
 	canonicalProjectDirectory,
@@ -74,6 +74,8 @@ interface ProcessRecord {
 	registered: boolean;
 	stopRequested: boolean;
 	quitReported: boolean;
+	/** The process ended without a stop by main and without shutting down in order. */
+	crashed?: true;
 	/** Set once main has recorded this process's end, so a callback still in flight when it died changes nothing. */
 	ended?: boolean;
 	lifeline?: net.Socket;
@@ -251,6 +253,16 @@ function teammateRecord(teammate: TeammateState): TeammateRecord {
 	};
 }
 
+/** @example shortTeammateRow({ ...record, live: false }) // { name, teammateId, model, live: false, active } */
+function shortTeammateRow({ name, teammateId, model, live, active }: TeammateRecord): JsonRecord {
+	return { name, teammateId, model, live, active };
+}
+
+/** @example withoutBrief({ name: "a", systemPrompt: "Review." }) // { name: "a" } */
+function withoutBrief({ systemPrompt: _systemPrompt, ...record }: TeammateRecord): JsonRecord {
+	return record;
+}
+
 /** @example lifecycleInstruction(true).includes("idle") // true */
 function lifecycleInstruction(startIdle: boolean): string {
 	const reminderOffer = "Ask the leader whether they want recurring team progress checks and agree on an interval. Suggest 30-60 minutes for multi-hour work or 15 minutes for work of 1 hour or less. With their agreement, call `schedule_wake` before ending your turn. After each check, arm the next while the team still needs oversight.";
@@ -280,12 +292,18 @@ function fullTeamListRow(manifest: TeamManifest): JsonRecord {
 	};
 }
 
+/** team_list's row for the renderer: the full record, and whether another Pi session runs the team, which `/team` here then does not show. */
+function teamListViewRow(manifest: TeamManifest, sessionId: string | undefined): JsonRecord {
+	const lease = readTeamLeaseState(manifest.id);
+	return { ...fullTeamListRow(manifest), otherSession: manifest.state === "active" && lease.state === "claimed" && lease.mainSessionId !== sessionId };
+}
+
 /** The short row team_list shows the model by default: the team, its state, and each teammate's identity, model and liveness, without prompts or settings. */
 function compactTeamListRow(manifest: TeamManifest): JsonRecord {
 	const full = fullTeamListRow(manifest);
 	return {
 		teamName: full.teamName, teamId: full.teamId, state: full.state,
-		teammates: (full.teammates as TeammateRecord[]).map(({ name, teammateId, model, live, active }) => ({ name, teammateId, model, live, active })),
+		teammates: (full.teammates as TeammateRecord[]).map(shortTeammateRow),
 	};
 }
 
@@ -451,18 +469,18 @@ function enqueueDelivery(team: TeamState, from: string, recipient: TeammateState
 	});
 }
 
-/** Wakes the team owner with a runtime notice. */
-function pushOwnerNotice(team: TeamState, notification: string): void {
+/** Wakes the team owner with a runtime notice, which draws red when it reports a failed run or a crash. */
+function pushOwnerNotice(team: TeamState, notification: string, failed?: true): void {
 	team.ownerPi.sendMessage(
-		{ customType: teamMessageType, content: notification, display: true, details: { team: team.name, from: "runtime", sentAt: new Date().toISOString(), message: notification } },
+		{ customType: teamMessageType, content: notification, display: true, details: { team: team.name, from: "runtime", sentAt: new Date().toISOString(), message: notification, failed } },
 		{ deliverAs: "steer", triggerTurn: true },
 	);
 }
 
 /** A failed run or an exit has no sender, so its notice goes to the team owner. A push that throws becomes an error row. */
-function notifyOwner(team: TeamState, teammate: TeammateState, notification: string): void {
+function notifyOwner(team: TeamState, teammate: TeammateState, notification: string, failed?: true): void {
 	try {
-		pushOwnerNotice(team, notification);
+		pushOwnerNotice(team, notification, failed);
 	} catch (error) {
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "error", summary: preview(`Could not notify main about ${teammate.name}: ${error instanceof Error ? error.message : String(error)}`) });
 	}
@@ -482,11 +500,11 @@ function isUnexpectedExit(record: ProcessRecord, code: number | null, signal: No
  * Waits for main's own shutdown to mark the team first, so a signal that reaches main and its teammates together sends nothing.
  */
 function scheduleEndNotice(team: TeamState, teammate: TeammateState, happened: string, cause: string, advice: string): void {
-	const heldUpdate = teammate.processRecord?.heldUpdate;
+	const { heldUpdate, crashed } = teammate.processRecord!;
 	const droppedUpdate = heldUpdate ? `\nIts held settings update (${describeSettings(heldUpdate.requested)}) was not applied. Pass it in teammateUpdates when you resume it.` : "";
 	setTimeout(() => {
 		if (team.stopping || teams.get(team.id ?? team.name) !== team) return;
-		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ${happened}.\nCause: ${cause}\n${advice}${droppedUpdate}`);
+		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ${happened}.\nCause: ${cause}\n${advice}${droppedUpdate}`, crashed);
 	}, exitNoticeGraceMilliseconds).unref();
 }
 
@@ -494,13 +512,14 @@ function scheduleEndNotice(team: TeamState, teammate: TeammateState, happened: s
 function recordAbruptEnd(team: TeamState, teammate: TeammateState, record: ProcessRecord): void {
 	if (record.stopRequested || record.quitReported || record.ended) return;
 	record.ended = true;
+	record.crashed = true;
 	changeWorking(team, teammate, () => {
 		teammate.alive = false;
 		teammate.active = false;
 	});
 	teammate.deliveryUrl = undefined;
-	team.statuses.set(teammate.name, status("stopped", "Ended without shutting down"));
-	appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: "ended without shutting down" });
+	team.statuses.set(teammate.name, status("stopped", "Stopped unexpectedly"));
+	appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: "stopped unexpectedly", details: { crashed: true } });
 	persistActiveTeamManifest(team);
 	scheduleEndNotice(team, teammate, "exited", "its Pi process ended without shutting down (a crash, a kill, or its pane closed while it worked)", "Check its pane if it is still open. Use team_resume to restart it.");
 }
@@ -637,7 +656,14 @@ function teammateViews(team: TeamState): Record<string, TeammateView> {
 		canManageOwnTeams: teammate.canManageOwnTeams,
 		showOnHerdrPane: teammate.transport === "herdr",
 		contextPercent: teammate.contextPercent,
+		...(teammate.processRecord?.crashed ? { crashed: true } : {}),
 	}]));
+}
+
+/** What a teammate's own Team Status row shows beyond the result its agent gets. */
+function parentStatusView(team: TeamState): JsonRecord {
+	const crashed = [...team.members.values()].filter((teammate) => teammate.processRecord?.crashed).map(({ name }) => [name, { name, crashed: true }]);
+	return { working: workingTeammates(team).length, teammates: Object.fromEntries(crashed) };
 }
 
 /** What /team's zoomed Status shows beyond the teammate row. It stays in main's process. */
@@ -913,9 +939,11 @@ function attachRpcTeammate(team: TeamState, teammate: TeammateState, participant
 			proc.once("close", rejectAfterDrain);
 		}
 		changeWorking(team, teammate, () => { teammate.alive = false; });
+		const unexpected = !team.stopping && isUnexpectedExit(record, code, signal);
+		if (unexpected && !record.quitReported) record.crashed = true;
 		team.statuses.set(teammate.name, status("stopped", `Exited code=${code} signal=${signal}`));
-		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: `exited (code=${code}, signal=${signal})`, details: { code, signal } });
-		if (isUnexpectedExit(record, code, signal)) scheduleEndNotice(team, teammate, "exited", `exited (code=${code}, signal=${signal})`, "Code 143 or 129 means its Pi shut down after SIGTERM or SIGHUP. Check team_log for its last stderr lines. Use team_resume to restart it.");
+		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "exit", summary: `exited (code=${code}, signal=${signal})`, details: { code, signal, crashed: record.crashed } });
+		if (unexpected) scheduleEndNotice(team, teammate, "exited", `exited (code=${code}, signal=${signal})`, "Code 143 or 129 means its Pi shut down after SIGTERM or SIGHUP. Check team_log for its last stderr lines. Use team_resume to restart it.");
 	});
 	appendSpawnLog(team, teammate);
 	return readStartupStderr;
@@ -1522,7 +1550,7 @@ function recordRunOutcome(team: TeamState, teammate: TeammateState, event: JsonR
 		teammate.runFailure = { failure, replaced: current === teammate.runFailure?.failure ? teammate.runFailure.replaced : current };
 		team.statuses.set(teammate.name, failure);
 		appendTeamLog(team, { team: team.name, teammate: teammate.name, direction: "runtime", kind: "error", summary: preview(`${teammate.name} run failed: ${errorMessage}`), details: { error: errorMessage } });
-		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ended its latest run on an error.\nCause: ${errorMessage}\nEarlier steps of that run may have completed. Check the teammate's status and team_log before sending it more work.`);
+		notifyOwner(team, teammate, `Teammate "${teammate.name}" on team "${team.name}" (team ID: ${team.id ?? team.name}) ended its latest run on an error.\nCause: ${errorMessage}\nEarlier steps of that run may have completed. Check the teammate's status and team_log before sending it more work.`, true);
 		return;
 	}
 	if (event.outcome !== "completed" || !teammate.runFailure) return;
@@ -1652,7 +1680,7 @@ async function handleCallbackRequest(request: http.IncomingMessage, response: ht
 			const phrase = args.phrase as string | undefined;
 			updateStatus(team, from, gerund, phrase);
 			logStatusDeclaration(team, from, gerund, phrase);
-			writeJson(response, 200, { ...teamIdentity(team), status: formatStatus(team) });
+			writeJson(response, 200, { ...teamIdentity(team), status: formatStatus(team), view: parentStatusView(team) });
 			return;
 		}
 
@@ -1818,7 +1846,7 @@ function restoreTeamState(owner: symbol, ownerPi: ExtensionAPI, workingChanged: 
 		teammate.contextPercent = member.contextPercent;
 		teammate.alive = false;
 		team.members.set(teammate.name, teammate);
-		team.statuses.set(teammate.name, status("stopped", "Dormant"));
+		team.statuses.set(teammate.name, status("stopped", "Stopped"));
 	}
 	return team;
 }
@@ -2049,8 +2077,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, context) => {
-		const scopedModels = (context as typeof context & { scopedModels?: ReadonlyArray<{ model: ModelReference }> }).scopedModels ?? [];
-		const modelGuidance = formatScopedModelGuidance(scopedModels.map(({ model }) => model));
+		const modelGuidance = formatScopedModelGuidance(context.scopedModels.map(({ model }) => model));
 		registerSharedTool(
 		pi,
 			defineTool({
@@ -2162,7 +2189,8 @@ export default function (pi: ExtensionAPI) {
 						finishMoves(moves, [...team.members.values()].map(({ sessionId }) => sessionId));
 					}
 					await kickoffTeammates(team, [...team.members.values()], Boolean(params.startIdle));
-					return toolResult({ ...lifecycleResult(team), teammates: [...team.members.values()].map((teammate) => ({ ...teammateRecord(teammate), ...(teammate.session ? { contextRestored: teammate.contextRestored } : {}) })) });
+					const records = [...team.members.values()].map((teammate) => ({ ...teammateRecord(teammate), ...(teammate.session ? { contextRestored: teammate.contextRestored } : {}) }));
+					return toolResult({ ...lifecycleResult(team), teammates: records.map(withoutBrief) }, { teammates: records });
 				},
 			}),
 		);
@@ -2195,11 +2223,12 @@ export default function (pi: ExtensionAPI) {
 					(manifest) => !managerSessionId || manifest.originMainSessionId === managerSessionId,
 				);
 				const unreadable = listing.unreadable.length > 0 ? { unreadableManifests: listing.unreadable } : {};
+				const viewRow = (manifest: TeamManifest): JsonRecord => teamListViewRow(manifest, context.sessionManager?.getSessionId?.());
 				if (params.team) {
 					if (params.cursor) throw new Error("Pass either team or cursor to team_list, not both.");
 					const manifest = resolveTeamIdentifier(manifests, params.team);
 					if (!manifest) throw new Error(`Unknown team ${JSON.stringify(params.team)} in project ${JSON.stringify(projectDirectory)}. Call team_list with the same projectDirectory and includeDormantTeams: true to see every team in that project.`);
-					return toolResult({ ...unreadable, teams: [fullTeamListRow(manifest)] });
+					return toolResult({ ...unreadable, teams: [fullTeamListRow(manifest)] }, { teams: [viewRow(manifest)] });
 				}
 				const includeDormantTeams = Boolean(params.includeDormantTeams);
 				const after = params.cursor === undefined ? undefined : decodeTeamListCursor(params.cursor);
@@ -2217,7 +2246,7 @@ export default function (pi: ExtensionAPI) {
 					teams: page.map(compactTeamListRow),
 					...(listed.length > page.length && last ? { nextCursor: encodeTeamListCursor({ createdAt: last.createdAt, id: last.id, projectDirectory, includeDormantTeams }) } : {}),
 					...(hiddenDormantTeams > 0 ? { dormantTeamsHidden: hiddenDormantTeams, instruction: "Pass includeDormantTeams: true to list dormant teams too." } : {}),
-				}, { teams: page.map(fullTeamListRow) });
+				}, { teams: page.map(viewRow) });
 			},
 		}),
 	);
@@ -2347,15 +2376,16 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				await kickoffTeammates(team, starts.map(({ teammate }) => teammate), Boolean(params.startIdle), { instructions: params.resumptionPrompt, emptyRestarts: starts.filter(({ sessionFile }) => sessionFile === undefined).map(({ teammate }) => teammate), settings: updates });
+				const records = [...team.members.values()].map((teammate) => {
+					const resumed = starts.find((start) => start.teammate === teammate);
+					return { ...teammateRecord(teammate), ...(resumed ? { contextRestored: resumed.sessionFile !== undefined } : {}) };
+				});
 				return toolResult({
 					...lifecycleResult(team),
-					teammates: [...team.members.values()].map((teammate) => {
-						const resumed = starts.find((start) => start.teammate === teammate);
-						return { ...teammateRecord(teammate), ...(resumed ? { contextRestored: resumed.sessionFile !== undefined } : {}) };
-					}),
+					teammates: records.map((record) => "contextRestored" in record ? record : shortTeammateRow(record)),
 					alreadyActiveTeammates: alreadyLiveTeammates.filter((teammate) => teammateSummary(teammate).active).map(teammateReference),
 					status: formatStatus(team),
-				});
+				}, { teammates: records });
 			},
 		}),
 	);
@@ -2697,10 +2727,10 @@ export default function (pi: ExtensionAPI) {
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal) {
 				if (childRuntimeConfig && !params.team) {
-					return toolResult(await callParent(childRuntimeConfig, "team_status", {
+					return parentTeamStatus(childRuntimeConfig, {
 						...(params.gerund === undefined ? {} : { gerund: params.gerund }),
 						...(params.phrase === undefined ? {} : { phrase: params.phrase }),
-					}, signal));
+					}, signal);
 				}
 				if (!params.team && params.gerund === undefined && params.phrase === undefined) {
 					const ownedTeams = [...teams.values()].filter((team) => team.owner === owner);
@@ -2710,7 +2740,7 @@ export default function (pi: ExtensionAPI) {
 				const team = resolveTeam(owner, params.team);
 				updateStatus(team, "main", params.gerund, params.phrase);
 				logStatusDeclaration(team, "main", params.gerund, params.phrase);
-				return toolResult({ ...teamIdentity(team), status: formatStatus(team) }, { teammates: teammateViews(team) });
+				return toolResult({ ...teamIdentity(team), status: formatStatus(team) }, { teammates: teammateViews(team), working: workingTeammates(team).length });
 			},
 		}),
 	);

@@ -56,7 +56,7 @@ const savedCalls: Record<string, { args: object; details: object; header: RegExp
 	team_reload_teammates: { args: { team: "demo", teammates: ["builder"] }, details: { ...team, teammates: [{ name: "builder", active: false, interrupted: false, contextRestored: true }] }, header: /^● Team Reload demo · 1 reloaded$/ },
 	team_remove_teammates: { args: { team: "demo", teammates: ["builder"] }, details: { ...team, removed: [builder] }, header: /^● Team Remove demo/ },
 	team_log: { args: { team: "demo" }, details: { teams: [{ ...team, roster: ["builder"], entries: [], totalMatched: 0 }] }, header: /^● Team Log demo/ },
-	team_shutdown: { args: { team: "demo" }, details: { ...team, teammates: [builder] }, header: /^● Team Shutdown demo/ },
+	team_shutdown: { args: { team: "demo" }, details: { ...team, agentContext: [builder] }, header: /^● Team Shutdown demo/ },
 };
 
 /** Pi's own row for a saved call. */

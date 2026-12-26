@@ -35,8 +35,8 @@ export interface ChildRuntimeConfig {
 	teamId?: string;
 	teamName: string;
 	teammateName: string;
-	/** Names this start of the teammate's process to main. A main that predates process ids sets none and checks none. */
-	processId?: string;
+	/** Names this start of the teammate's process to main. */
+	processId: string;
 	participants: string[];
 	canManageOwnTeams: boolean;
 	/** Main's own restart started this process, not a spawn, a resume or a reload of the teammate. */
@@ -70,7 +70,7 @@ function readRequiredChildRuntimeConfig(): ChildRuntimeConfig {
 		teamId,
 		teamName: requiredEnvironmentVariable("PI_SIMPLE_TEAM_TEAM_NAME"),
 		teammateName: requiredEnvironmentVariable("PI_SIMPLE_TEAM_MEMBER"),
-		processId: process.env.PI_SIMPLE_TEAM_PROCESS,
+		processId: requiredEnvironmentVariable("PI_SIMPLE_TEAM_PROCESS"),
 		participants: readParticipants(),
 		canManageOwnTeams: process.env.PI_SIMPLE_TEAM_CAN_MANAGE_OWN_TEAMS === "1",
 		reattached: process.env.PI_SIMPLE_TEAM_REATTACHED === "1",
@@ -198,6 +198,12 @@ function toolResult(payload: JsonRecord): { content: [{ type: "text"; text: stri
 		content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
 		details: payload,
 	};
+}
+
+/** The parent team's status after setting this teammate's own. Main's `view` part is for the terminal row only. */
+export async function parentTeamStatus(config: ChildRuntimeConfig, params: JsonRecord, signal?: AbortSignal): Promise<ReturnType<typeof toolResult>> {
+	const { view, ...result } = await callParent(config, "team_status", params, signal);
+	return { ...toolResult(result), details: { ...result, ...(view as JsonRecord | undefined) } };
 }
 
 function writeJson(response: http.ServerResponse, statusCode: number, payload: JsonRecord): void {
@@ -469,7 +475,7 @@ export function registerChildTools(pi: ExtensionAPI, config: ChildRuntimeConfig)
 				phrase: Type.Optional(Type.String({ description: "Short status phrase. Verb-oriented." })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal) {
-				return toolResult(await callParent(config, "team_status", params, signal));
+				return parentTeamStatus(config, params, signal);
 			},
 		}),
 	);

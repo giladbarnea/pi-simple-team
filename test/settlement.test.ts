@@ -470,6 +470,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("teammate settl
 			await waitFor(async () => ((await child.log()).details.entries as TeamLogEntry[]).some((entry) => entry.kind === "exit" && entry.summary.startsWith("exited")), "the child to exit");
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
 			assert.deepEqual(child.notices().map((notice) => notice.split("\n")[1]), [`Cause: exited (code=${code}, signal=null)`], "An outside signal must wake main once with the exit code.");
+			assert.ok(((await child.log()).details.entries as TeamLogEntry[]).every((entry) => entry.details?.crashed === undefined), "A Pi that shut down in order after a signal did not crash.");
 		} finally {
 			await child.close();
 		}
@@ -488,6 +489,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("teammate settl
 			await waitFor(async () => ((await child.log()).details.entries as TeamLogEntry[]).some((entry) => entry.kind === "exit"), "the child to exit");
 			await Bun.sleep(exitNoticeGraceMilliseconds + 500);
 			assert.deepEqual(child.notices().map((notice) => notice.split("\n")[1]), ["Cause: exited (code=null, signal=SIGKILL)"], "A killed run has no settlement, so only the exit notifies.");
+			assert.deepEqual(((await child.log()).details.entries as TeamLogEntry[]).filter((entry) => entry.kind === "exit").map((entry) => entry.details?.crashed), [true]);
 		} finally {
 			await child.close();
 		}

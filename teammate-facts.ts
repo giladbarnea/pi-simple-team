@@ -19,6 +19,8 @@ export interface TeammateView {
 	canManageOwnTeams?: boolean;
 	showOnHerdrPane?: boolean;
 	contextPercent?: number;
+	/** Its process ended without shutting down in order. Its status text is red, like a failed run's. */
+	crashed?: boolean;
 }
 
 /** A teammate row: its view facts plus the status word, when the view shows one. */
@@ -67,9 +69,9 @@ const STATUS_WORD_TOKENS: Record<string, string> = {
 	dormant: "muted",
 	idle: "muted",
 	spawned: "muted",
+	stopped: "muted",
 	done: "dim",
 	exited: "dim",
-	stopped: "dim",
 	error: "error",
 	failed: "error",
 };
@@ -81,8 +83,21 @@ export function statusWordToken(word: string): string {
 	return STATUS_WORD_TOKENS[word.trim().toLowerCase()] ?? "accent";
 }
 
+/** A hard failure, whose status text is red in every view: the last run failed, or the process crashed. */
+export function hasFailed(row: FactRow): boolean {
+	return row.crashed === true || statusWordToken(row.status ?? "") === "error";
+}
+
 export const DIM_SGR_OPEN = "\x1b[2m";
 export const DIM_SGR_CLOSE = "\x1b[22m";
+
+/**
+ * The name of a team or teammate that does not run, dimmed the same in every view.
+ * @example notRunning("docs") // "\x1b[2mdocs\x1b[22m"
+ */
+export function notRunning(name: string): string {
+	return `${DIM_SGR_OPEN}${name}${DIM_SGR_CLOSE}`;
+}
 
 /** @example modelTail("openai-codex/gpt-6-astra") // "gpt-6-astra" */
 function modelTail(model: string): string {
@@ -108,7 +123,7 @@ const LADDERS: Record<FactKey, Ladder> = {
 	name: {
 		full: (row, paint) => {
 			const name = paint.theme.fg(actorHueToken(row.name, paint.roster), padVisible(row.name, paint.nameWidth));
-			return row.live === false ? `${DIM_SGR_OPEN}${name}${DIM_SGR_CLOSE}` : name;
+			return row.live === false ? notRunning(name) : name;
 		},
 	},
 	status: { full: (row, paint) => (row.status ? paint.theme.fg(statusWordToken(row.status), row.status) : "") },

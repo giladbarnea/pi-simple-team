@@ -792,7 +792,7 @@ describe("/team", () => {
 				assertLargeCenteredOverlay(settings);
 				const lines = component.render(90);
 				assert.equal(lines.length, 36, "Expected the component to fill 90% of a 40-row terminal.");
-				assert.match(lines.join("\n"), /No teams exist/);
+				assert.match(lines.join("\n"), /No teams running in this session\./);
 				assert.doesNotMatch(lines.join("\n"), /foreign-team-command-test/);
 				for (const line of component.render(2)) assert.ok(visibleWidth(line) <= 2);
 				close(component);
@@ -1251,11 +1251,11 @@ describe("/team", () => {
 		let snapshots: TeamSnapshot[] = [];
 		try {
 			await host.openSnapshots(() => snapshots, (component) => {
-				assert.match(component.render(90).join("\n"), /No teams exist/);
+				assert.match(component.render(90).join("\n"), /No teams running in this session\./);
 				snapshots = [liveSnapshot([])];
 				const text = component.render(90).join("\n");
 				assert.match(text, /Team: live-team-command-test/, "Expected the dashboard of the team that appeared after the empty state.");
-				assert.doesNotMatch(text, /No teams exist/);
+				assert.doesNotMatch(text, /No teams running in this session\./);
 				close(component);
 			});
 		} finally {
@@ -1268,7 +1268,7 @@ describe("/team", () => {
 		let snapshots: TeamSnapshot[] = [];
 		try {
 			await host.openSnapshots(() => snapshots, (component) => {
-				assert.match(component.render(90).join("\n"), /No teams exist/);
+				assert.match(component.render(90).join("\n"), /No teams running in this session\./);
 				snapshots = [
 					{ ...liveSnapshot([]), name: "first-appeared-team" },
 					{ ...liveSnapshot([]), name: "second-appeared-team" },
@@ -1292,7 +1292,7 @@ describe("/team", () => {
 				assert.match(component.render(90).join("\n"), /Team: live-team-command-test/);
 				snapshots = [];
 				const text = component.render(90).join("\n");
-				assert.match(text, /No teams exist/, "Expected the empty state after the viewed team vanished.");
+				assert.match(text, /No teams running in this session\./, "Expected the empty state after the viewed team vanished.");
 				close(component);
 			});
 		} finally {
@@ -1535,7 +1535,7 @@ describe("/team", () => {
 				assert.match(component.render(90).join("\n"), /Esc back/, "Expected Enter to zoom the focused widget.");
 
 				snapshots = [];
-				assert.match(component.render(90).join("\n"), /No teams exist/, "Expected the empty state after the zoomed team vanished.");
+				assert.match(component.render(90).join("\n"), /No teams running in this session\./, "Expected the empty state after the zoomed team vanished.");
 
 				snapshots = [liveSnapshot([])];
 				const text = component.render(90).join("\n");
@@ -1607,7 +1607,7 @@ describe("/team picker (issue 83)", () => {
 				main: { word: "available", phrase: "Main agent", updated: minutesAgo(90) },
 				...Object.fromEntries(Object.entries(phrases).map(([teammate, phrase]) => [teammate, { word: "idle", phrase, updated: minutesAgo(1) }])),
 			},
-			teammates: {},
+			teammates: Object.fromEntries(Object.keys(phrases).map((teammate) => [teammate, { name: teammate, live: true }])),
 			log: [],
 			...(working ? { working: { names: working, pulse: "●••" } } : {}),
 		};
@@ -1682,18 +1682,48 @@ describe("/team picker (issue 83)", () => {
 		}
 	});
 
-	test("draws an errored teammate's phrase in the error token, as the Status panel colors its word; idle, working and stopped stay muted", async () => {
+	test("draws the phrase of a failed or crashed teammate in the error token; idle, working and stopped stay muted, and only the names of those that do not run are dim", async () => {
 		const host = new TeamCommandHost(40, undefined, tagTheme);
-		const team = pickerTeam("alpha", { builder: "phrase-working", curator: "phrase-idle", stopper: "phrase-stopped", errorer: "phrase-error", failer: "phrase-failed" }, ["builder"]);
+		const team = pickerTeam("alpha", { builder: "phrase-working", curator: "phrase-idle", stopper: "phrase-stopped", crasher: "phrase-crashed", errorer: "phrase-error", failer: "phrase-failed" }, ["builder"]);
 		team.statuses.stopper = { ...team.statuses.stopper!, word: "stopped" };
 		team.statuses.errorer = { ...team.statuses.errorer!, word: "error" };
 		team.statuses.failer = { ...team.statuses.failer!, word: "failed" };
-		team.teammates = { stopper: { name: "stopper", live: false } };
+		team.statuses.crasher = { ...team.statuses.crasher!, word: "stopped" };
+		team.teammates.stopper = { name: "stopper", live: false };
+		team.teammates.crasher = { name: "crasher", live: false, crashed: true };
 		try {
 			await host.openSnapshots(() => [team, pickerTeam("beta", { solo: "phrase-solo" })], (component) => {
 				const lines = component.render(120);
-				for (const phrase of ["phrase-error", "phrase-failed"]) assert.match(rowWith(lines, phrase), new RegExp(`«error:${phrase}»`), `Expected ${phrase} in the error token.`);
+				for (const phrase of ["phrase-error", "phrase-failed", "phrase-crashed"]) assert.match(rowWith(lines, phrase), new RegExp(`«error:${phrase}»`), `Expected ${phrase} in the error token.`);
 				for (const phrase of ["phrase-working", "phrase-idle", "phrase-stopped", "phrase-solo"]) assert.match(rowWith(lines, phrase), new RegExp(`«muted:${phrase}»`), `Expected ${phrase} unchanged, in muted.`);
+				assert.deepEqual([...lines.join("\n").matchAll(/\x1b\[2m«\w+:(.*?)»\x1b\[22m/g)].map((match) => match[1]), ["stopper", "crasher"], "Dim means that a teammate does not run; one whose last run failed still does.");
+				close(component);
+			});
+		} finally {
+			await host.shutdown();
+		}
+	});
+
+	test("inside a team, the status text of a failed or crashed teammate is red, on the dashboard and zoomed", async () => {
+		const redTheme = { ...identityTheme, fg: (token: string, text: string): string => token === "error" ? `\x1b[31m${text}\x1b[39m` : text };
+		const host = new TeamCommandHost(40, undefined, redTheme);
+		const roster = ["runner", "crasher", "stopper"];
+		const team = pickerTeam("alpha", { runner: "phrase-error", crasher: "phrase-crashed", stopper: "phrase-stopped" });
+		team.statuses.runner = { ...team.statuses.runner!, word: "error" };
+		team.teammates.crasher = { name: "crasher", live: false, crashed: true };
+		team.teammates.stopper = { name: "stopper", live: false };
+		team.dossiers = Object.fromEntries(roster.map((name) => [name, { brief: "", firstLogSequence: 1 }]));
+		const redPhrases = (lines: string[]): string[] => [...lines.join("\n").matchAll(/\x1b\[31m(phrase-\w+)/g)].map((match) => match[1]!).sort();
+		try {
+			await host.openSnapshots(() => [team], (component) => {
+				assert.deepEqual(redPhrases(component.render(120)), ["phrase-crashed", "phrase-error"]);
+				component.handleInput?.("\x1b[A");
+				component.handleInput?.("\r");
+				const zoomed = component.render(120);
+				assert.match(zoomed.join("\n"), /Status · 3/);
+				assert.deepEqual(redPhrases(zoomed), ["phrase-crashed", "phrase-error"]);
+				assert.deepEqual(redPhrases(component.render(60)), ["phrase-crashed", "phrase-error"], "Also in the narrow layout.");
+				component.handleInput?.("\u001b");
 				close(component);
 			});
 		} finally {
@@ -1730,7 +1760,7 @@ describe("/team picker (issue 83)", () => {
 				const picker = component.render(90);
 				assertPadded(picker, ["Teams · 2", "↑↓ select", `${glyphs().codeBar} alpha`, "  beta"]);
 				teams = [];
-				assertPadded(component.render(90), ["Teams", "No teams exist.", "Esc close"]);
+				assertPadded(component.render(90), ["Teams", "No teams running in this session.", "Esc close"]);
 				close(component);
 			});
 		} finally {

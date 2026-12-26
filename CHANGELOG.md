@@ -2,6 +2,15 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- Team List and `/team` dim what doesn't run, and Team List says when a team runs in another session.
+- A stopped teammate that read "Dormant" or "Ended without shutting down" now reads "Stopped" or "Stopped unexpectedly".
+- Team Status now counts the teammates that really work, as `/team` does.
+- A failed run, and a teammate that stopped unexpectedly, now show in red.
+- Resuming a teammate of a large team adds far less to your agent's context: the reply leaves out the other teammates' briefs. `team_list` with `team` still has them.
+- `schedule_wake` now tells agents that a fork doesn't inherit their wakes. This comes from [Pi Wake](https://github.com/giladbarnea/pi-wake), which is included.
+
 ## 2.0.66
 
 - The included communication skills are updated to [`soft-skills`](https://www.npmjs.com/package/soft-skills) 2.1.52. An agent that asks for a review now gives the reviewer only the task and the two commits, without hints about what to look at. The reviewer first asks whether the work could be simpler. Agents load the `peer-review` skill by themselves.

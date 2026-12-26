@@ -8,7 +8,7 @@ const [projectDirectory, selector, launcher] = process.argv.slice(2);
 const tools = new Map<string, Tool>();
 const handlers = new Map<string, Array<(event: JsonRecord, context: ExtensionContext) => Promise<void>>>();
 const context = {
-	cwd: projectDirectory, modelRegistry: { getAvailable: () => [{ provider: "local", id: "a" }] },
+	cwd: projectDirectory, scopedModels: [], modelRegistry: { getAvailable: () => [{ provider: "local", id: "a" }] },
 	sessionManager: { getCwd: () => projectDirectory, getSessionId: () => "competing-main", getEntries: () => [] },
 } as unknown as ExtensionContext;
 const api = {

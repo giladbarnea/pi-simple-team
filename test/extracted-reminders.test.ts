@@ -11,7 +11,7 @@ import type { Component, TUI } from "@earendil-works/pi-tui";
 
 const teamEntry = fileURLToPath(new URL("../index.ts", import.meta.url));
 const bundledWake = dirname(fileURLToPath(import.meta.resolve("@giladbarnea/pi-wake")));
-const approvedDescription = "Schedule a one-shot wake for this session. If work needs a later check, arm it before ending your turn. For periodic checks, arm the next after each check.";
+const approvedDescription = "Schedule a one-shot wake for this session. If work needs a later check, arm it before ending your turn. For periodic checks, arm the next after each check. A fork doesn't inherit your wakes.";
 
 test.each(["standalone first", "Team first"])("both packages preserve live reminder displays with %s", async (order) => {
 	const directory = mkdtempSync(join(tmpdir(), "pi-team-wake-order-"));

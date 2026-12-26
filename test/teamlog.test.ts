@@ -182,14 +182,6 @@ describe("filterTeamLog", () => {
 		}),
 	];
 
-	test("filters by teammate", () => {
-		expect(filterTeamLog(entries, { teammate: "Implementer" }).map((entry) => entry.sequence)).toEqual([1, 3]);
-	});
-
-	test("returns zero rows for an unknown teammate rather than throwing", () => {
-		expect(filterTeamLog(entries, { teammate: "Ghost" })).toEqual([]);
-	});
-
 	test("filters by kind", () => {
 		expect(filterTeamLog(entries, { kind: ["status"] }).map((entry) => entry.sequence)).toEqual([2]);
 	});
@@ -218,7 +210,7 @@ describe("filterTeamLog", () => {
 	});
 
 	test("combines filters with AND semantics", () => {
-		expect(filterTeamLog(entries, { teammate: "Implementer", kind: ["status", "error"] }).map((entry) => entry.sequence)).toEqual([3]);
+		expect(filterTeamLog(entries, { search: "implementer", kind: ["status", "error"] }).map((entry) => entry.sequence)).toEqual([3]);
 	});
 });
 
@@ -425,17 +417,6 @@ describe("normalizeChildEvent (child agent/tool lifecycle normalization)", () =>
 			expect(normalizeChildEvent("demo-team", "Implementer", { type: "tool_execution_start", toolCallId: "c1", toolName, args: {} })).toBeUndefined();
 			expect(normalizeChildEvent("demo-team", "Implementer", { type: "tool_execution_end", toolCallId: "c1", toolName, result: {}, isError: false })).toBeUndefined();
 		}
-	});
-
-	test("maps extension_error to an error entry", () => {
-		const entry = normalizeChildEvent("demo-team", "Implementer", {
-			type: "extension_error",
-			extensionPath: "/path/to/extension.ts",
-			event: "tool_call",
-			error: "boom",
-		});
-		expect(entry?.kind).toBe("error");
-		expect(entry?.summary).toContain("boom");
 	});
 
 	test("drops noisy event types that should not be logged in MVP", () => {

@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, setSystemTime, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import teamExtension from "../index.ts";
-import { canonicalProjectDirectory, writeTeamManifest, type TeamManifest } from "../team-registry.ts";
+import { canonicalProjectDirectory, claimTeamLease, releaseTeamLease, writeTeamManifest, type TeamManifest } from "../team-registry.ts";
 
 type JsonRecord = Record<string, unknown>;
 type ToolResult = { content: Array<{ type: string; text: string }>; details: JsonRecord };
@@ -67,6 +67,23 @@ describe("team_list shows short rows of active teams by default", () => {
 				assert.match(JSON.stringify(result.details.teams), /Remember every detail/, "The renderer still receives full records.");
 			}
 		} finally {
+			main.close();
+		}
+	});
+
+	test("the renderer, not the agent, is told which active teams another session runs (issue 102)", async () => {
+		const main = startMain();
+		for (const index of [1, 2, 3]) main.store(index, "active");
+		main.store(4, "dormant");
+		const leases = [claimTeamLease("list-main-team-1", "list-main"), claimTeamLease("list-main-team-2", "another-session")];
+		try {
+			const { result } = await main.list({ includeDormantTeams: true });
+			assert.deepEqual((result.details.teams as JsonRecord[]).map(({ teamName, otherSession }) => [teamName, otherSession]), [["team-4", false], ["team-3", false], ["team-2", true], ["team-1", false]], "Only a team with a live claim by another session counts: not this session's, an unclaimed one, or a dormant one.");
+			const single = (await main.list({ team: "team-2" })).result;
+			assert.equal((single.details.teams as JsonRecord[])[0]!.otherSession, true);
+			for (const { content } of [result, single]) assert.doesNotMatch(content[0]!.text, /otherSession/, "The agent's result stays as it was.");
+		} finally {
+			leases.forEach(releaseTeamLease);
 			main.close();
 		}
 	});

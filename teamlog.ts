@@ -36,7 +36,6 @@ export interface TeamLogState {
 export type TeamLogEntryInput = Omit<TeamLogEntry, "sequence" | "timestamp" | "epochMilliseconds">;
 
 export interface TeamLogFilterParams {
-	teammate?: string;
 	kind?: string[];
 	search?: string;
 	since?: string;
@@ -184,7 +183,6 @@ function matchesSearch(entry: TeamLogEntry, search: string): boolean {
 export function filterTeamLog(entries: TeamLogEntry[], params: TeamLogFilterParams): TeamLogEntry[] {
 	const sinceThreshold = parseSince(params.since);
 	return entries.filter((entry) => {
-		if (params.teammate !== undefined && entry.teammate !== params.teammate) return false;
 		if (params.kind !== undefined && !params.kind.includes(entry.kind)) return false;
 		if (sinceThreshold !== undefined && entry.epochMilliseconds < sinceThreshold) return false;
 		if (params.search !== undefined && !matchesSearch(entry, params.search)) return false;
@@ -321,17 +319,6 @@ export function normalizeChildEvent(team: string, teammate: string, event: Recor
 			kind: "tool_end",
 			summary: `${teammate} ${isError ? "failed" : "finished"} ${toolName}: ${preview(event.result)}`,
 			details: { toolCallId: event.toolCallId, toolName, isError, result: event.result },
-		};
-	}
-
-	if (type === "extension_error") {
-		return {
-			team,
-			teammate,
-			direction: "runtime",
-			kind: "error",
-			summary: `${teammate} extension error: ${preview(event.error)}`,
-			details: { extensionPath: event.extensionPath, event: event.event, error: event.error },
 		};
 	}
 

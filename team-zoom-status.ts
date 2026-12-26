@@ -9,7 +9,7 @@ import type { TeamSnapshot } from "./team-ui.ts";
 import { ZoomViewport, type ZoomBlock, type ZoomTarget } from "./team-viewport.ts";
 import { sanitizeLogText } from "./team-zoom-text.ts";
 import { teamMessage, type ZoomView } from "./team-zoom.ts";
-import { FactTable, type FactRow, type TeammateView } from "./teammate-facts.ts";
+import { FactTable, hasFailed, type FactRow, type TeammateView } from "./teammate-facts.ts";
 import { formatElapsed, logRowTime, type TeamLogEntry } from "./teamlog.ts";
 
 /** What main knows about a teammate beyond its row. Main's process holds it, and no agent receives it. */
@@ -154,7 +154,7 @@ export class StatusZoom {
 		const now = Date.now();
 		const activities = this.activities(team);
 		const narrow = width < WIDE_FROM;
-		const rows = team.roster.map((name): FactRow => ({ ...(narrow ? { name, live: team.teammates[name]!.live } : team.teammates[name]!), status: team.statuses[name]!.word }));
+		const rows = team.roster.map((name): FactRow => ({ ...(narrow ? { name, live: team.teammates[name]!.live, crashed: team.teammates[name]!.crashed } : team.teammates[name]!), status: team.statuses[name]!.word }));
 		const table = new FactTable(this.theme, rows, team.roster, LABEL_WIDTH);
 		const column = narrow ? 2 : 2 + Math.max(LABEL_WIDTH, ...team.roster.map((name) => visibleWidth(name))) + 2;
 		return team.roster.flatMap((name, index) => {
@@ -255,7 +255,7 @@ export class StatusZoom {
 			const factWidth = Math.max(1, width - 2 - visibleWidth(state) - 1);
 			return [
 				`${this.bar(selected)} ${padVisible(table.fit(row, factWidth), factWidth)} ${state}`,
-				...phrase(open || selected ? "text" : "muted").map((line, index) => `${" ".repeat(column)}${index === 0 ? `${padVisible(line, width - column - visibleWidth(time))}${time}` : line}`),
+				...phrase(hasFailed(row) ? "error" : open || selected ? "text" : "muted").map((line, index) => `${" ".repeat(column)}${index === 0 ? `${padVisible(line, width - column - visibleWidth(time))}${time}` : line}`),
 			].slice(start, end);
 		} }];
 	}

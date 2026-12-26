@@ -106,7 +106,7 @@ describe("statusWordToken", () => {
 	test("maps known status words to semantic tokens", () => {
 		expect(statusWordToken("working")).toBe("success");
 		expect(statusWordToken("Waiting")).toBe("warning");
-		expect(statusWordToken("stopped")).toBe("dim");
+		expect(statusWordToken("stopped")).toBe(statusWordToken("dormant"));
 		expect(statusWordToken("error")).toBe("error");
 	});
 
@@ -126,13 +126,31 @@ describe("teamStatusLines", () => {
 		const lines = teamStatusLines(identityTheme, "demo-team", statuses).map(teamLineText);
 		expect(lines).toHaveLength(9);
 		expect(lines[0]).toContain("Team Status demo-team");
-		expect(lines[0]).toContain("3 members");
-		expect(lines[0]).toContain("1 working");
+		expect(lines[0]).toEndWith("3 members");
 		expect(lines[1]).toContain(g.tree.mid.trim());
 		expect(lines[2]).toContain("Running gates");
 		expect(lines[3]).toBe(`  ${g.tree.stem.trim()}`);
 		expect(lines[7]).toContain(g.tree.last.trim());
 		expect(lines[8]).toContain("Standing by");
+	});
+
+	test("counts the teammates that really work, whatever their own status words say", () => {
+		const header = (working?: number): string => renderTeamToolResult("team_status", { details: { teamName: "demo-team", status: statuses, working } }, { expanded: false }, taggingTheme, { args: {} }).render(200)[0]!;
+		expect(header(2)).toEndWith("«success:2 working»");
+		expect(header(0)).toEndWith("«muted:3 members»");
+		expect(header()).toEndWith("«muted:3 members»");
+	});
+
+	test("draws the status text red after a failed run and for a teammate that stopped unexpectedly", () => {
+		const status = (word: string, phrase: string) => ({ word, phrase, updated: todayAt(9, 5) });
+		const details = {
+			teamName: "demo-team",
+			status: { runner: status("error", "529 Overloaded"), crashed: status("stopped", "Stopped unexpectedly"), closed: status("stopped", "Shut down after SIGHUP") },
+			teammates: { runner: { name: "runner", live: true }, crashed: { name: "crashed", live: false, crashed: true }, closed: { name: "closed", live: false } },
+		};
+		const text = renderTeamToolResult("team_status", { details }, { expanded: false }, taggingTheme, { args: {} }).render(200).join("\n");
+		expect([...text.matchAll(/«error:(.*?)»/g)].map((match) => match[1])).toEqual(["error", "529 Overloaded", "Stopped unexpectedly"]);
+		expect(text).toMatch(/\u001b\[2m«text:crashed»\u001b\[22m +«muted:stopped»/);
 	});
 
 	test("aligns the status word column across rows", () => {
@@ -541,10 +559,11 @@ describe("teamListLines", () => {
 		expect(lines[2]).toContain("«error:stale lease»");
 	});
 
-	test("dims stopped members only in active teams", () => {
-		const lines = teamListLines(identityTheme, teams).map(teamLineText);
-		expect(lines[1]).toContain("\u001b[2mreviewer\u001b[22m");
-		expect(lines[2]).not.toContain("\u001b[2m");
+	test.each([false, true])("dims exactly the names of teams and teammates that do not run (issue 101), expanded: %s", (expanded) => {
+		const crashedMain = { ...teams[0]!, name: "crashed-main", leaseState: "stale", members: [{ name: "orphan", live: false }] };
+		const text = teamListLines(identityTheme, [...teams, crashedMain], [], expanded).map(teamLineText).join("\n");
+		const dimmed = [...text.matchAll(/\u001b\[2m(.*?)\u001b\[22m/g)].map((match) => match[1]!.trim());
+		expect(dimmed).toEqual(["reviewer", "install-guide-review", "writer-a", "orphan"]);
 	});
 
 	test("expanded gives each teammate its own fact row under its team", () => {
@@ -575,6 +594,20 @@ describe("teamListLines", () => {
 		expect(stripAnsi(draw(narrowest - 1)[1]!)).toContain("scout ▂23% · reviewer ▆72%");
 
 		expect(draw(400, taggingTheme)[1]).toContain("«muted:gpt-6-luna»");
+	});
+
+	test("a team another session runs is marked at the row's end, and its model names give way before the mark (issue 102)", () => {
+		const updatedAt = new Date(Date.now() - 14 * 60_000).toISOString();
+		const member = (name: string) => ({ name, live: true, active: false, model: "openai-codex/gpt-6-luna", contextPercent: 23 });
+		const details = { teams: ["here", "there"].map((teamName) => ({ teamName, state: "active", updatedAt, teammates: [member("scout")], otherSession: teamName === "there" })) };
+		const draw = (width: number, expanded = false, theme = identityTheme): string[] => renderTeamToolResult("team_list", { details }, { expanded }, theme, { args: {} }).render(width);
+		const rows = (width: number, expanded = false): string[] => draw(width, expanded).map(stripAnsi);
+		expect(rows(80)[1]).toMatch(/scout gpt-6-luna ▂23% {2,}updated 14m ago$/);
+		expect(rows(80)[2]).toMatch(/scout gpt-6-luna ▂23% {2,}other session · 14m ago$/);
+		expect(rows(60)[1]).toMatch(/scout gpt-6-luna ▂23% {2,}updated 14m ago$/);
+		expect(rows(60)[2]).toMatch(/scout ▂23% {2,}other session · 14m ago$/);
+		expect(rows(80, true)[3]).toMatch(/there +active +other session · 14m ago$/);
+		expect(draw(80, false, taggingTheme)[2]).toEndWith("«muted:other session»«dim: · 14m ago»");
 	});
 
 	test("counts unreadable manifests in the header", () => {
@@ -934,6 +967,12 @@ describe("teamLogLines", () => {
 		expect(lines[1]).toContain("xhigh");
 	});
 
+	test("an unexpected exit is red, and an orderly one stays yellow", () => {
+		const row = (details: object): string => teamLogLines(taggingTheme, logView([logEntry({ kind: "exit", teammate: "reviewer", summary: "how it ended", details: { ...details } })]))[1]!;
+		expect(row({ crashed: true })).toMatch(/«error:▲ *».*«error:how it ended»/);
+		expect(row({})).toMatch(/«warning:▲ *».*«muted:how it ended»/);
+	});
+
 	test("a repeated actor dims", () => {
 		const entries = [
 			logEntry({ sequence: 60, kind: "status", teammate: "reviewer", details: { word: "working", phrase: "a" } }),
@@ -954,12 +993,6 @@ describe("teamLogLines", () => {
 		expect(lines[0]).toContain("kind=status,error");
 		expect(lines[0]).toContain(`since ${timeOfDay(T)}`);
 		expect(lines.at(-1)).toContain('cursor "before:70"');
-	});
-
-	test("colors a teammate filter from the session roster", () => {
-		const entries = [logEntry({ teammate: "reviewer" })];
-		const lines = teamLogLines(taggingTheme, logView(entries, { filters: { teammate: "reviewer" } }));
-		expect(lines[0]).toContain("«borderMuted:teammate=»«customMessageLabel:reviewer»");
 	});
 
 	test("renders an empty state row when nothing matched", () => {
@@ -1102,6 +1135,12 @@ describe("renderTeamMessage", () => {
 		const header = renderTeamMessage({ details }, { expanded: false }, taggingTheme, identityMarkdownTheme)!.render(120)[0]!;
 		expect(header).toContain(`«dim:${g.dot}demo${g.dot}7 words»`);
 		expect(header).not.toContain("just now");
+	});
+
+	test.each([undefined, identityMarkdownTheme])("the notice of a hard failure has a red diamond and bar, any other message has the usual ones", (markdownTheme) => {
+		const draw = (failed?: true): string => renderTeamMessage({ details: { team: "demo", from: "runtime", sentAt: new Date().toISOString(), message: "It ended.", failed } }, { expanded: false }, taggingTheme, markdownTheme)!.render(200).join("\n");
+		expect(draw(true).match(/«(error|accent):/g)).toEqual(["«error:", "«error:"]);
+		expect(draw().match(/«(error|accent):/g)).toEqual(["«accent:", "«accent:"]);
 	});
 
 	test("colors the sender from the session roster", () => {

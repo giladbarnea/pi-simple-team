@@ -197,7 +197,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1" || process.platf
 			await team.ended();
 			assert.deepEqual(team.notices, [failureNotice], "A process death that Herdr cannot report must reach main through the lifeline.");
 			const status = await team.status();
-			assert.deepEqual({ word: status.word, phrase: status.phrase }, { word: "stopped", phrase: "Ended without shutting down" }, "A dead teammate must not stay idle.");
+			assert.deepEqual({ word: status.word, phrase: status.phrase }, { word: "stopped", phrase: "Stopped unexpectedly" }, "A dead teammate must not stay idle.");
 		} finally {
 			await team.close();
 		}

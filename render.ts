@@ -9,9 +9,9 @@ import { commandExit, plural, renderPendingCall, textContent } from "./render-su
 import { piModelName } from "./model-names.ts";
 import { reminderDueLabels } from "@giladbarnea/pi-wake/presentation";
 import { futureTime, logRowTime, monthDay, relativeTime, timeOfDay, type TeamLogEntry } from "./teamlog.ts";
-import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, inlineFact, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
+import { actorHueToken, DIM_SGR_CLOSE, DIM_SGR_OPEN, FactTable, hasFailed, inlineFact, notRunning, statusWordToken, type FactRow, type TeammateView } from "./teammate-facts.ts";
 
-export { actorHueToken, statusWordToken, type TeammateView };
+export { actorHueToken, hasFailed, notRunning, statusWordToken, type TeammateView };
 
 export interface ThemeLike {
 	bold(text: string): string;
@@ -49,6 +49,8 @@ export interface TeamMessageDetails {
 	to?: string;
 	sentAt: string;
 	message: string;
+	/** The notice of a failed run or of a crashed teammate, drawn red. */
+	failed?: true;
 }
 
 interface TeamLogRenderView {
@@ -75,10 +77,10 @@ type FactTeamLine = { prefix: string; row: FactRow; table: FactTable };
 
 /**
  * A row with a right-aligned part. With `rightFrom`, the right part shows only at that width or wider, so it never clips the left part.
- * With `roomyLeft`, a longer left part takes the place of `left` at widths where it fits whole, with a gap before the right part.
+ * `leftColor` is the color of a left part that a preview draws again. With `roomyLeft`, a longer left part takes the place of `left` at widths where it fits whole, with a gap before the right part.
  */
-type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string; roomyLeft?: string };
-type StatusPreview = (text: string, width: number) => string;
+type RightAlignedTeamLine = { left: string; right: string; rightFrom?: number; leftPrefix?: string; leftColor?: string; roomyLeft?: string };
+type StatusPreview = (text: string, width: number, color?: string) => string;
 
 /** A note that wraps under its prefix even in the collapsed view, because clipping would cut off its meaning. */
 type NoteTeamLine = { prefix: string; text: string; wrapsCollapsed: true };
@@ -115,7 +117,7 @@ function rightAlignedLine(line: RightAlignedTeamLine, width: number, preview?: S
 	const leftWidth = Math.max(0, width - visibleLength(rightText));
 	const prefix = line.leftPrefix ?? "";
 	const source = line.roomyLeft !== undefined && visibleLength(line.roomyLeft) + 2 <= leftWidth ? line.roomyLeft : line.left;
-	const left = preview && line.leftPrefix !== undefined ? preview(source, leftWidth - visibleLength(prefix)) : source;
+	const left = preview && line.leftPrefix !== undefined ? preview(source, leftWidth - visibleLength(prefix), line.leftColor) : source;
 	return `${truncateToWidth(`${prefix}${left}`, leftWidth, glyphs().ellipsis, true)}${rightText}`;
 }
 
@@ -237,8 +239,9 @@ export function statusClockTime(timestamp: string, nowMilliseconds = Date.now())
 }
 
 /** A status row's phrase sits on its own line under the facts, with the clock time it was set right-aligned. */
-function statusPhraseLine(theme: ThemeLike, indent: string, status: TeamStatusView): TeamLine {
-	return { leftPrefix: indent, left: status.phrase, right: theme.fg("dim", ` ${statusClockTime(status.updated)}`) };
+function statusPhraseLine(theme: ThemeLike, indent: string, { entry, ...row }: StatusRow): TeamLine {
+	const text = hasFailed(row) ? { left: theme.fg("error", entry.phrase), leftColor: "error" } : { left: entry.phrase };
+	return { leftPrefix: indent, ...text, right: theme.fg("dim", ` ${statusClockTime(entry.updated)}`) };
 }
 
 type StatusRow = FactRow & { entry: TeamStatusView };
@@ -250,14 +253,12 @@ function statusRows(statuses: Record<string, TeamStatusView>, teammates: Record<
 
 /** Each participant's fact row with its status phrase under it, and an empty row before the next participant. Team Status and the /team overlay share it. */
 export function memberRows(theme: ThemeLike, statuses: Record<string, TeamStatusView>, teammates: Record<string, TeammateView> | undefined, roster: string[], indent = ""): TeamLine[] {
-	const below = (row: StatusRow, stem: string, isLast: boolean): TeamLine[] => [statusPhraseLine(theme, stem, row.entry), ...(isLast ? [] : [{ prefix: stem, text: "" }])];
+	const below = (row: StatusRow, stem: string, isLast: boolean): TeamLine[] => [statusPhraseLine(theme, stem, row), ...(isLast ? [] : [{ prefix: stem, text: "" }])];
 	return teammateTree(theme, statusRows(statuses, teammates), roster, below, indent);
 }
 
-export function teamStatusLines(theme: ThemeLike, team: string, statuses: Record<string, TeamStatusView>, roster: string[] = [], teammates?: Record<string, TeammateView>): TeamLine[] {
-	const members = Object.values(statuses);
-	const workingCount = members.filter((member) => statusWordToken(member.word) === "success").length;
-	const stats = [theme.fg("muted", plural(members.length, "member"))];
+export function teamStatusLines(theme: ThemeLike, team: string, statuses: Record<string, TeamStatusView>, roster: string[] = [], teammates?: Record<string, TeammateView>, workingCount = 0): TeamLine[] {
+	const stats = [theme.fg("muted", plural(Object.keys(statuses).length, "member"))];
 	if (workingCount > 0) stats.push(theme.fg("success", `${workingCount} working`));
 	return [headerLine(theme, "Team Status", theme.fg("accent", team), stats), ...memberRows(theme, statuses, teammates, roster)];
 }
@@ -369,20 +370,28 @@ export interface TeamListTeamView {
 	name: string;
 	state: string;
 	leaseState: string;
+	/** Another Pi session runs this team. */
+	otherSession?: boolean;
 	members: TeamListMemberView[];
 	updatedAt: string;
 	expiresAt?: string;
 }
 
-function teamListMemberName(theme: ThemeLike, teamView: TeamListTeamView, member: TeamListMemberView, roster: string[], withModel: boolean): string {
+function teamListMemberName(theme: ThemeLike, member: TeamListMemberView, roster: string[], withModel: boolean): string {
 	const hued = theme.fg(actorHueToken(member.name, roster), member.name);
-	const name = teamView.state === "active" && !member.live ? `${DIM_SGR_OPEN}${hued}${DIM_SGR_CLOSE}` : hued;
-	return [name, withModel ? inlineFact(theme, "model", member, "short") : "", inlineFact(theme, "context", member), inlineFact(theme, "manager", member)].filter((part) => part.length > 0).join(" ");
+	return [member.live ? hued : notRunning(hued), withModel ? inlineFact(theme, "model", member, "short") : "", inlineFact(theme, "context", member), inlineFact(theme, "manager", member)].filter((part) => part.length > 0).join(" ");
 }
 
-function teamListTimestamp(teamView: TeamListTeamView): string {
-	if (teamView.state === "dormant" && teamView.expiresAt) return `expires ${futureTime(Date.parse(teamView.expiresAt), Date.now())}`;
-	return `updated ${relativeTime(Date.parse(teamView.updatedAt), Date.now())}`;
+/** The row's right end, which is never cut: when the team expires or last changed, and whether another session runs it. */
+function teamListEnd(theme: ThemeLike, teamView: TeamListTeamView): string {
+	if (teamView.state === "dormant" && teamView.expiresAt) return theme.fg("dim", `expires ${futureTime(Date.parse(teamView.expiresAt), Date.now())}`);
+	const updated = relativeTime(Date.parse(teamView.updatedAt), Date.now());
+	return teamView.otherSession ? `${theme.fg("muted", "other session")}${theme.fg("dim", `${glyphs().dot}${updated}`)}` : theme.fg("dim", `updated ${updated}`);
+}
+
+function teamListName(theme: ThemeLike, teamView: TeamListTeamView, width: number): string {
+	const name = theme.fg("accent", padVisible(teamView.name, width));
+	return teamView.state === "active" ? name : notRunning(name);
 }
 
 /** Collapsed, each team lists its teammates inline, with their models when that team's row has room for all of them. Expanded, each teammate gets its own fact row. */
@@ -399,11 +408,11 @@ export function teamListLines(theme: ThemeLike, teamViews: TeamListTeamView[], r
 		const branch = index === teamViews.length - 1 ? "└" : "├";
 		const staleLease = teamView.leaseState === "stale" ? `${dimDot(theme)}${theme.fg("error", "stale lease")}` : "";
 		const left = (withModels: boolean): string => {
-			const rosterText = expanded ? "" : teamView.members.map((member) => teamListMemberName(theme, teamView, member, roster, withModels)).join(theme.fg("muted", glyphs().dot));
-			return `${treeConnector(theme, branch)}${theme.fg("accent", padVisible(teamView.name, nameWidth))}  ${theme.fg(statusWordToken(teamView.state), padVisible(teamView.state, stateWidth))}  ${rosterText}${staleLease}`;
+			const rosterText = expanded ? "" : teamView.members.map((member) => teamListMemberName(theme, member, roster, withModels)).join(theme.fg("muted", glyphs().dot));
+			return `${treeConnector(theme, branch)}${teamListName(theme, teamView, nameWidth)}  ${theme.fg(statusWordToken(teamView.state), padVisible(teamView.state, stateWidth))}  ${rosterText}${staleLease}`;
 		};
 		const memberRows = expanded ? teammateTree(theme, teamView.members, roster, undefined, treeStem(theme, branch)) : [];
-		return [{ left: left(false), right: theme.fg("dim", teamListTimestamp(teamView)), ...(expanded ? {} : { roomyLeft: left(true) }) }, ...memberRows];
+		return [{ left: left(false), right: teamListEnd(theme, teamView), ...(expanded ? {} : { roomyLeft: left(true) }) }, ...memberRows];
 	});
 	return [header, ...rows];
 }
@@ -674,7 +683,9 @@ export function foldLogEntries(entries: TeamLogEntry[], { includeNonText = true 
 			continue;
 		}
 		if (entry.kind === "stderr" || entry.kind === "exit") {
-			actions.push({ ...base, icon: "warn", iconToken: "warning", action: entry.kind, details: [textDetail(entry.summary)] });
+			actions.push({ ...base, icon: "warn", action: entry.kind, ...(details.crashed
+				? { iconToken: "error", details: [{ style: "loud", token: "error", text: entry.summary }] }
+				: { iconToken: "warning", details: [textDetail(entry.summary)] }) });
 			continue;
 		}
 		actions.push({ ...base, icon: "fail", iconToken: "error", action: "error",
@@ -779,7 +790,7 @@ export function logBodyRows(theme: ThemeLike, actions: LogAction[], roster: stri
 	return layoutLogRows(actions, nowMilliseconds).map((row) => row.render(theme, roster));
 }
 
-function filterStats(theme: ThemeLike, filters: Record<string, unknown>, roster: string[]): string[] {
+function filterStats(theme: ThemeLike, filters: Record<string, unknown>): string[] {
 	const stats: string[] = [];
 	for (const [key, value] of Object.entries(filters)) {
 		const displayValue = Array.isArray(value) ? value.join(",") : value;
@@ -787,10 +798,6 @@ function filterStats(theme: ThemeLike, filters: Record<string, unknown>, roster:
 		if (key === "since") {
 			const parsed = Date.parse(displayValue);
 			stats.push(theme.fg("borderMuted", `since ${Number.isFinite(parsed) ? timeOfDay(parsed) : displayValue}`));
-			continue;
-		}
-		if (key === "teammate") {
-			stats.push(`${theme.fg("borderMuted", "teammate=")}${theme.fg(actorHueToken(displayValue, roster), displayValue)}`);
 			continue;
 		}
 		stats.push(theme.fg("borderMuted", `${key}=${displayValue}`));
@@ -804,7 +811,7 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView): string[
 	const stats = [
 		theme.fg("muted", plural(actions.length, "action")),
 		theme.fg("muted", view.returned === view.totalMatched ? plural(view.returned, "event") : `${view.returned} of ${view.totalMatched} events`),
-		...filterStats(theme, view.filters ?? {}, view.roster ?? []),
+		...filterStats(theme, view.filters ?? {}),
 	];
 	const header = headerLine(theme, "Team Log", theme.fg("accent", view.team), stats);
 	if (view.entries.length === 0) return [header, `${LOG_ROW_INDENT}${theme.fg("muted", "no matching events")}`];
@@ -820,14 +827,18 @@ export function teamLogLines(theme: ThemeLike, view: TeamLogRenderView): string[
 }
 
 export function teamMessageLines(theme: ThemeLike, details: TeamMessageDetails, roster: string[] = [], lineLimit = Number.POSITIVE_INFINITY): TeamLine[] {
-	return [teamMessageHeader(theme, details, roster, formatWordCount(details.message)), ...quotedBody(theme, details.message, { lineLimit, barToken: "accent" })];
+	return [teamMessageHeader(theme, details, roster, formatWordCount(details.message)), ...quotedBody(theme, details.message, { lineLimit, barToken: messageToken(details) })];
+}
+
+function messageToken(details: TeamMessageDetails): string {
+	return details.failed ? "error" : "accent";
 }
 
 /** A message's sender, recipient and team, then `trailing`: the chat passes the word count, and the `/team` Messages panel keeps the default sent time. */
 export function teamMessageHeader(theme: ThemeLike, details: TeamMessageDetails, roster: string[], trailing = relativeTimeText(details.sentAt), selected = false): string {
 	const g = glyphs();
 	return [
-		theme.fg("accent", `${g.diamond} `),
+		theme.fg(messageToken(details), `${g.diamond} `),
 		theme.fg(actorHueToken(details.from, roster), theme.bold(details.from)),
 		theme.fg(selected ? "text" : "muted", ` ${g.arrow} ${details.to ?? "main"}`),
 		theme.fg(selected ? "muted" : "dim", `${g.dot}${details.team}${g.dot}${trailing}`),
@@ -956,6 +967,7 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 			name: String(entry.teamName),
 			state: String(entry.state),
 			leaseState: String(entry.leaseState ?? ""),
+			otherSession: entry.otherSession === true,
 			members: (entry.teammates ?? []) as TeamListMemberView[],
 			updatedAt: String(entry.updatedAt),
 			expiresAt: entry.expiresAt as string | undefined,
@@ -993,7 +1005,7 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 	}
 	if (tool === "team_status") {
 		if (details.teams) return allTeamsStatusLines(theme, details.teams as Array<{ teamName: string; status: Record<string, TeamStatusView>; teammates?: Record<string, TeammateView> }>, roster);
-		return teamStatusLines(theme, String(details.teamName), details.status as Record<string, TeamStatusView>, roster, details.teammates as Record<string, TeammateView> | undefined);
+		return teamStatusLines(theme, String(details.teamName), details.status as Record<string, TeamStatusView>, roster, details.teammates as Record<string, TeammateView> | undefined, details.working as number | undefined);
 	}
 	if (tool === "team_log") {
 		const filters = (details.filters ?? {}) as Record<string, unknown>;
@@ -1007,7 +1019,7 @@ function resultLinesFor(tool: TeamToolName, theme: ThemeLike, args: Record<strin
 		if (details.nextCursor) lines.push(theme.fg("muted", `  Older events: cursor "${details.nextCursor}"`));
 		return lines;
 	}
-	return teamShutdownLines(theme, String(details.teamName), (details.agentContext ?? details.teammates) as AgentContextView[], roster);
+	return teamShutdownLines(theme, String(details.teamName), details.agentContext as AgentContextView[], roster);
 }
 
 export function renderTeamToolCall(tool: TeamToolName, args: Record<string, unknown>, theme: ThemeLike, context: ToolRenderContextLike, roster: string[] = []) {
@@ -1076,7 +1088,7 @@ export function renderTeamMessage(message: { details?: unknown }, options: { exp
 	const details = message.details as TeamMessageDetails | undefined;
 	if (!details?.from || !details?.team || typeof details.message !== "string") return undefined;
 	if (markdownTheme) {
-		const bar = `  ${theme.fg("accent", glyphs().codeBar)} `;
+		const bar = `  ${theme.fg(messageToken(details), glyphs().codeBar)} `;
 		return new QuotedMarkdownView(teamMessageHeader(theme, details, roster, formatWordCount(details.message)), details.message, bar, markdownTheme, options.expanded, theme);
 	}
 	const lineLimit = options.expanded ? Number.POSITIVE_INFINITY : SEND_PREVIEW_LINES;
