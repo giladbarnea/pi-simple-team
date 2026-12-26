@@ -83,6 +83,7 @@ function startHarness() {
 	fs.writeFileSync(launcher, `#!/bin/sh\nexec ${quote(executable)} --no-skills --no-context-files --no-prompt-templates --no-themes "$@"\n`, { mode: 0o755 });
 	const restoreAgentEnvironment = useEnvironment({ PI_CODING_AGENT_DIR: agentDirectory, PI_OFFLINE: "1" });
 	const tools = new Map<string, RegisteredTool>();
+	const startHandlers: Array<() => Promise<void>> = [];
 	const shutdownHandlers: Array<() => Promise<void>> = [];
 	const mainMessages: string[] = [];
 	const context = {
@@ -92,7 +93,7 @@ function startHarness() {
 	};
 	const api = {
 		on: (event: string, handler: (event: JsonRecord, context: unknown) => Promise<void>) => {
-			if (event === "session_start") void handler({ reason: "startup" }, context);
+			if (event === "session_start") startHandlers.push(() => handler({ reason: "startup" }, context));
 			if (event === "session_shutdown") shutdownHandlers.push(() => handler({ reason: "quit" }, context));
 		},
 		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
@@ -107,9 +108,17 @@ function startHarness() {
 		assert.ok(tool, `Missing tool ${name}`);
 		return tool.execute("nested-probe", parameters, new AbortController().signal, undefined, context);
 	};
-	loadAsBunStandalonePi(launcher, () => teamExtension(api));
+	const start = async (): Promise<void> => {
+		loadAsBunStandalonePi(launcher, () => teamExtension(api));
+		for (const handler of startHandlers.splice(0)) await handler();
+	};
+	const stop = async (): Promise<void> => {
+		for (const handler of shutdownHandlers.splice(0)) await handler();
+	};
+	const ready = start();
 	return {
-		execute, requests, mainMessages,
+		directory, execute, requests, mainMessages, ready,
+		restart: async (): Promise<void> => { await stop(); await start(); },
 		/** A shell command that starts a nested Pi process with pi-simple-team loaded, as a teammate's script would. */
 		nestedPiCommand: (prompt: string): string => [launcher, "--no-extensions", "-e", extensionPath, "--model", model, "-p", prompt].map(quote).join(" "),
 		teammate: async (team: string, name: string): Promise<TeammateListing> => {
@@ -121,7 +130,7 @@ function startHarness() {
 		},
 		log: async (target: string): Promise<TeamLogEntry[]> => (await execute("team_log", { targets: [target], limit: 100 })).details.entries as TeamLogEntry[],
 		close: async (): Promise<void> => {
-			for (const shutdown of shutdownHandlers) await shutdown();
+			await stop();
 			provider.stop(true);
 			restoreAgentEnvironment();
 			fs.rmSync(directory, { recursive: true, force: true });
@@ -161,6 +170,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("nested Pi proc
 	test("leave the teammate's identity, delivery, liveness, status, and log with the real teammate", async () => {
 		const harness = startHarness();
 		try {
+			await harness.ready;
 			const teammate = (name: string) => ({ name, model, thinking: "low", systemPrompt: "Act out each TOOL line." });
 			await harness.execute("team_spawn", { teamName: "nested", startIdle: true, commonPrompt: "Follow main.", teammates: [teammate("probe"), teammate("peer")] });
 			const spawned = await harness.teammate("nested", "probe");
@@ -197,6 +207,7 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("nested Pi proc
 	test("a managing teammate still spawns its own team and exchanges messages with it", async () => {
 		const harness = startHarness();
 		try {
+			await harness.ready;
 			await harness.execute("team_spawn", { teamName: "managed", startIdle: true, commonPrompt: "Follow main.", teammates: [{ name: "lead", model, thinking: "low", systemPrompt: "Act out each TOOL line.", canManageOwnTeams: true }] });
 			const spawned = await harness.teammate("managed", "lead");
 			await harness.execute("team_send_message", { targets: ["lead"], message: [
@@ -209,6 +220,39 @@ describe.skipIf(process.env.PI_SIMPLE_TEAM_TEST_REAL_PI !== "1")("nested Pi proc
 			const lead = await harness.teammate("managed", "lead");
 			assert.deepEqual({ teammateId: lead.teammateId, sessionFile: lead.sessionFile, live: lead.live }, { teammateId: spawned.teammateId, sessionFile: spawned.sessionFile, live: true }, "The managing teammate must keep its identity in its parent team.");
 		} finally {
+			await harness.close();
+		}
+	}, 60000);
+
+	test("a managing teammate can see both creation tools while its own team reattaches", async () => {
+		const harness = startHarness();
+		const gate = path.join(harness.directory, "release");
+		const waiting = path.join(harness.directory, "waiting");
+		const delayedStart = path.join(harness.directory, "delayed-reattach.ts");
+		const teammate = { model, thinking: "low", systemPrompt: "Act out each TOOL line." };
+		fs.writeFileSync(delayedStart, `import { existsSync, writeFileSync } from "node:fs";
+export default async function () {
+	if (process.env.PI_SIMPLE_TEAM_REATTACHED !== "1") return;
+	writeFileSync(${JSON.stringify(waiting)}, "");
+	while (!existsSync(${JSON.stringify(gate)})) await new Promise(resolve => setTimeout(resolve, 20));
+}`);
+		try {
+			await harness.ready;
+			await harness.execute("team_spawn", { teamName: "outer", startIdle: true, commonPrompt: "Follow main.", teammates: [{ ...teammate, name: "manager", canManageOwnTeams: true }] });
+			await harness.execute("team_send_message", { targets: ["manager"], message: [
+				toolLine("team_spawn", { teamName: "inner", commonPrompt: "Follow manager.", teammates: [{ ...teammate, name: "worker", extensionPaths: [delayedStart] }] }),
+				toolLine("team_send_message", { targets: ["main"], message: "INNER_READY" }),
+			].join("\n") });
+			await waitFor(async () => harness.mainMessages.some((message) => message.includes("INNER_READY")) && !(await harness.teammate("outer", "manager")).active, "the manager to finish creating its team");
+			await harness.restart();
+			await waitFor(() => fs.existsSync(waiting), "the worker to block its own reattachment");
+			await harness.execute("team_send_message", { targets: ["manager"], message: "CHECK_CREATION_TOOLS" });
+			await waitFor(() => harness.requests.some((request) => lastUserText(request).includes("CHECK_CREATION_TOOLS")), "the manager's model request while its worker is blocked");
+			const request = harness.requests.find((request) => lastUserText(request).includes("CHECK_CREATION_TOOLS"))!;
+			const offered = (request.tools ?? []).map((tool) => tool.function?.name);
+			assert.deepEqual(offered.filter((name) => name === "team_spawn" || name === "team_add_teammates").sort(), ["team_add_teammates", "team_spawn"], "Both creation tools must be offered before the worker can finish reattaching.");
+		} finally {
+			fs.writeFileSync(gate, "");
 			await harness.close();
 		}
 	}, 60000);

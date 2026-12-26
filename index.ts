@@ -7,7 +7,7 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
-import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { defineTool, type ContextUsage, type ExtensionAPI, type ExtensionContext, getMarkdownTheme, getPackageDir, parseSessionEntries, type SessionEntry, SessionManager, type SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import { formatContextWindowReport, requireKnownContextUsage, type KnownContextUsage } from "./context-window.ts";
 import { EditorRows } from "./editor-rows.ts";
 import { formatModelReference, formatScopedModelGuidance, validateTeammateModels, type ModelReference } from "./model-preflight.ts";
@@ -842,6 +842,7 @@ function appendSpawnLog(team: TeamState, teammate: TeammateState): void {
 
 interface ChildStartOptions {
 	sessionFile?: string;
+	createShallowFork?: () => string;
 	restoreSettings?: boolean;
 	restartEmpty?: boolean;
 	/** Main's own restart starts the teammate again, so a managing teammate reattaches its teams as main does. */
@@ -879,6 +880,7 @@ function launchSettingArguments(teammate: Pick<TeammateState, "model" | "thinkin
 function launchSessionArguments(team: Pick<TeamState, "mainSessionFile">, teammate: Pick<TeammateState, "session" | "sessionId" | "forkContext">, options: ChildStartOptions): string[] {
 	if (options.sessionFile) return ["--session", options.sessionFile];
 	if (teammate.session) return ["--session-id", teammate.sessionId!];
+	if (options.createShallowFork) return ["--session", options.createShallowFork()];
 	if (teammate.forkContext && !options.restartEmpty) return ["--fork", team.mainSessionFile!];
 	return [];
 }
@@ -894,11 +896,11 @@ function withStartupOutput(error: Error, output: string): Error {
 	return tail ? new Error(`${error.message}\n\nPi startup output:\n${tail}`, { cause: error }) : error;
 }
 
-function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions, extraArguments: string[], fenceStart?: () => void): () => string {
+function attachRpcTeammate(team: TeamState, teammate: TeammateState, participants: string[], options: ChildStartOptions, sessionArguments: string[], extraArguments: string[], fenceStart?: () => void): () => string {
 	const args = [
 		"--mode",
 		"rpc",
-		...launchSessionArguments(team, teammate, options),
+		...sessionArguments,
 		"-e",
 		teamLiteExtensionPath,
 		...teammate.extensionPaths.flatMap(extensionPath => ["-e", extensionPath]),
@@ -1144,6 +1146,7 @@ async function attachHerdrTeammate(
 	participants: string[],
 	herdrParentPaneId: string,
 	options: ChildStartOptions,
+	sessionArguments: string[],
 	extraArguments: string[],
 ): Promise<void> {
 	const environment = childEnvironmentOverrides(team, teammate, participants, options);
@@ -1156,7 +1159,7 @@ async function attachHerdrTeammate(
 	await runCommand("herdr", ["pane", "rename", teammate.paneId, teammate.name]);
 	const command = [
 		...team.parentPiCommand,
-		...launchSessionArguments(team, teammate, options),
+		...sessionArguments,
 		"-e",
 		teamLiteExtensionPath,
 		...teammate.extensionPaths.flatMap(extensionPath => ["-e", extensionPath]),
@@ -1236,14 +1239,15 @@ async function startTeammate(
 	const fenceStart = previous ? () => { (record ?? previousRecord!).id = crypto.randomUUID(); } : undefined;
 	try {
 		if (settings) applyTeammateSettings(teammate, settings, sessionFile, previous && reverse);
+		const sessionArguments = launchSessionArguments(team, teammate, startOptions);
 		record = teammate.processRecord = { id: crypto.randomUUID(), registered: false, stopRequested: false, quitReported: false };
 		if (teammate.transport === "herdr") {
-			await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions, args);
+			await attachHerdrTeammate(team, teammate, participants, herdrParentPaneId!, startOptions, sessionArguments, args);
 			const paneId = teammate.paneId!;
 			await awaitChildRegistration(teammate, () => readHerdrStartupErrors(paneId), signal, fenceStart);
 			return;
 		}
-		const readStartupStderr = attachRpcTeammate(team, teammate, participants, startOptions, args, fenceStart);
+		const readStartupStderr = attachRpcTeammate(team, teammate, participants, startOptions, sessionArguments, args, fenceStart);
 		await awaitChildRegistration(teammate, readStartupStderr, signal, fenceStart);
 	} catch (error) {
 		// A conversation that didn't join keeps the settings it had.
@@ -1692,14 +1696,26 @@ async function handleCallbackRequest(request: http.IncomingMessage, response: ht
 
 const piCliArgsGuidance = "When a dedicated tool input param exists for your need, use it over a CLI argument. `piCliArgs` is for when you need something the API doesn't support.";
 
-function teammateSchema(modelGuidance: string) {
+type ShallowForkWriter = (context: ExtensionContext, projectDirectory?: string) => string;
+
+const forkContextDescription = "Start as a fork of your context window rather than fresh. Defaults to false.";
+const shallowForkDescription = `${forkContextDescription} true forks shallow (recommended): your whole current context window, without previous ones, so the teammate can't /tree into those. What extensions saved, such as Code Mode's stored values, stays behind too. { deep: true } also brings every previous window, from before compactions and context edits, which you don't see now either. You probably want the teammate to fork you in your current form, not a previous one.`;
+
+/** @example forkContextSchema(false).type // "boolean" */
+function forkContextSchema(shallow: boolean) {
+	return shallow
+		? Type.Union([Type.Boolean(), Type.Object({ deep: Type.Boolean() }, { additionalProperties: false })], { description: shallowForkDescription, default: false })
+		: Type.Boolean({ description: forkContextDescription, default: false });
+}
+
+function teammateSchema(modelGuidance: string, shallow: boolean) {
 	return Type.Object({
 		name: Type.String({ description: "Teammate name" }),
 		systemPrompt: Type.String({ description: "Individual teammate instructions, delivered in the custom startup briefing" }),
 		model: Type.Optional(Type.String({ description: `Canonical provider/model id. Required without session, unless piCliArgs supplies a model or session. With a session, omission restores Pi's settings. ${modelGuidance}` })),
 		session: Type.Optional(Type.String({ minLength: 1, description: "Stopped Pi session: exact ID in the team's project (resume or create), or existing absolute JSONL path, including from another project. An ID found only in another project is refused. Confirm its original process is stopped. A teammate in a stopped team moves here; running teams and pending reminders block attachment." })),
 		thinking: Type.Optional(StringEnum(thinkingLevels, { description: "Thinking level. Defaults to xhigh without session; with session, omission restores Pi's settings." })),
-		forkContext: Type.Optional(Type.Boolean({ description: "Start as a fork of your context window rather than fresh. Defaults to false.", default: false })),
+		forkContext: Type.Optional(forkContextSchema(shallow)),
 		canManageOwnTeams: Type.Optional(Type.Boolean({ description: "Allow this teammate to create and manage teams of its own. Defaults to false.", default: false })),
 		showOnHerdrPane: Type.Optional(Type.Boolean({ description: "Open a visible Herdr pane for this teammate. Defaults to false.", default: false })),
 		extensionPaths: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { uniqueItems: true, description: "Trusted extension files or directories to load alongside the team runtime. Use existing absolute paths. Saved for later resume; discovered extensions also load." })),
@@ -1954,6 +1970,19 @@ export default function (pi: ExtensionAPI) {
 				.map((member) => ({ teamId: manifest.id, teammateId: member.teammateId })));
 	}
 
+	function initialTeammateStart(spec: Teammate, attachment: ReturnType<typeof resolveSessionAttachment> | undefined, context: ExtensionContext, projectDirectory: string | undefined, signal: AbortSignal | undefined, create: ShallowForkWriter | undefined): ChildStartOptions {
+		const fork = spec.forkContext;
+		return {
+			signal,
+			sessionFile: attachment?.file,
+			restoreSettings: Boolean(attachment),
+			settings: attachment ? { teammate: compactName(spec.name), model: spec.model, thinking: spec.thinking } : undefined,
+			createShallowFork: create && (fork === true || (typeof fork === "object" && !fork.deep))
+				? () => create(context, projectDirectory !== canonicalProjectDirectory(context.cwd) ? projectDirectory : undefined)
+				: undefined,
+		};
+	}
+
 	pi.registerMessageRenderer(teamMessageType, clickToggledTeamMessages((message, options, theme) => renderTeamMessage(message, options, theme, getMarkdownTheme(), sessionTeammateRoster), teamMessageKey));
 	if (!childRuntimeConfig) offerTeamRows(pi, sessionTeammateRoster);
 
@@ -2039,7 +2068,7 @@ export default function (pi: ExtensionAPI) {
 
 	// A main session that starts again reattaches the teammates its quit, reload or crash cut off. A crash leaves the team active under a dead lease.
 	// A managing teammate does the same when main's restart brought it back. Any other start of it leaves its teams stopped, for good.
-	pi.on("session_start", async (event, context) => {
+	async function reattachOnStartup(event: SessionStartEvent, context: ExtensionContext): Promise<void> {
 		const mainSessionId = context.sessionManager?.getSessionId?.();
 		const projectDirectory = context.sessionManager?.getCwd?.() ?? context.cwd;
 		if ((event.reason !== "startup" && event.reason !== "reload") || !mainSessionId || !projectDirectory) return;
@@ -2074,9 +2103,9 @@ export default function (pi: ExtensionAPI) {
 		}
 		// A managing teammate may already be working on a message from main, so its notice joins that run.
 		if (reattachments.length > 0) pi.sendMessage({ customType: reattachedMessageType, content: composeReattachmentMessage(reattachments), display: true }, childRuntimeConfig ? { triggerTurn: false } : { deliverAs: "nextTurn" });
-	});
+	}
 
-	pi.on("session_start", (_event, context) => {
+	const registerSpawn = (context: ExtensionContext, create: ShallowForkWriter | undefined): void => {
 		const modelGuidance = formatScopedModelGuidance(context.scopedModels.map(({ model }) => model));
 		registerSharedTool(
 		pi,
@@ -2088,7 +2117,7 @@ export default function (pi: ExtensionAPI) {
 				parameters: Type.Object({
 					teamName: Type.String({ description: "Name for the new team" }),
 					commonPrompt: Type.String({ description: "Shared instructions for all teammates, delivered in the custom startup briefing" }),
-					teammates: Type.Array(teammateSchema(modelGuidance), { description: "Teammates to spawn" }),
+					teammates: Type.Array(teammateSchema(modelGuidance, Boolean(create)), { description: "Teammates to spawn" }),
 					showOnHerdrPanes: Type.Optional(Type.Boolean({ description: "Open visible Herdr panes for the team. Overrides individual teammate Herdr settings when explicitly supplied. Defaults to false.", default: false })),
 					startIdle: Type.Optional(Type.Boolean({ default: false, description: "Stage each teammate's briefing without starting work. Otherwise, start work once everyone is ready. Set true when only a few teammates should start first, then message those teammates." })),
 				}, { additionalProperties: false }),
@@ -2167,12 +2196,8 @@ export default function (pi: ExtensionAPI) {
 							team.manifest = manifest;
 						}
 						for (const [index, teammateSpec] of teammateSpecs.entries()) {
-							const attachment = attachments[index];
 							const teammate = team.members.get(compactName(teammateSpec.name))!;
-							await startTeammate(team, teammate, teammateNames, herdrParentPaneId, {
-								signal, sessionFile: attachment?.file, restoreSettings: Boolean(attachment),
-								settings: attachment ? { teammate: teammate.name, model: teammateSpec.model, thinking: teammateSpec.thinking } : undefined,
-							});
+							await startTeammate(team, teammate, teammateNames, herdrParentPaneId, initialTeammateStart(teammateSpec, attachments[index], context, projectDirectory, signal, create));
 						}
 						signal?.throwIfAborted();
 
@@ -2194,7 +2219,7 @@ export default function (pi: ExtensionAPI) {
 				},
 			}),
 		);
-	});
+	};
 
 	registerSharedTool(
 		pi,
@@ -2390,7 +2415,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 	);
 
-	registerSharedTool(
+	const registerAdd = (create: ShallowForkWriter | undefined): void => registerSharedTool(
 		pi,
 		defineTool({
 			name: "team_add_teammates",
@@ -2401,7 +2426,7 @@ export default function (pi: ExtensionAPI) {
 			renderResult: (result, options, theme, context) => renderTeamToolResult("team_add_teammates", result, options, theme, context, getMarkdownTheme(), sessionTeammateRoster),
 			parameters: Type.Object({
 				team: Type.Optional(Type.String({ description: "Team name or persistent ID. Can omit when exactly one owned active team exists." })),
-				teammates: Type.Array(teammateSchema(""), { minItems: 1, description: "Teammate definitions to add, optionally using or moving a stopped session." }),
+				teammates: Type.Array(teammateSchema("", Boolean(create)), { minItems: 1, description: "Teammate definitions to add, optionally using or moving a stopped session." }),
 				startIdle: Type.Optional(Type.Boolean({ default: false, description: "Start added teammates idle." })),
 			}, { additionalProperties: false }),
 			async execute(_toolCallId, params, signal, _onUpdate, context) {
@@ -2449,10 +2474,7 @@ export default function (pi: ExtensionAPI) {
 				sessionTeammateRoster.push(...teammateNames.filter((name) => !sessionTeammateRoster.includes(name)));
 
 				try {
-					for (const [index, teammate] of addedTeammates.entries()) await startTeammate(team, teammate, participantNames, herdrParentPaneId, {
-						signal, sessionFile: attachments[index]?.file, restoreSettings: Boolean(attachments[index]),
-						settings: attachments[index] ? { teammate: teammate.name, model: teammateSpecs[index].model, thinking: teammateSpecs[index].thinking } : undefined,
-					});
+					for (const [index, teammate] of addedTeammates.entries()) await startTeammate(team, teammate, participantNames, herdrParentPaneId, initialTeammateStart(teammateSpecs[index], attachments[index], context, team.projectDirectory, signal, create));
 					signal?.throwIfAborted();
 					persistActiveTeamManifest(team);
 				} catch (error) {
@@ -2484,6 +2506,15 @@ export default function (pi: ExtensionAPI) {
 			},
 		}),
 	);
+
+	pi.on("session_start", (_event, context) => {
+		const shallowFork: { create?: ShallowForkWriter } = {};
+		pi.events.emit("shallow-fork", shallowFork);
+		registerSpawn(context, shallowFork.create);
+		registerAdd(shallowFork.create);
+	});
+	// A manager can receive work before its own teammates finish reattaching.
+	pi.on("session_start", reattachOnStartup);
 
 	registerSharedTool(
 		pi,
