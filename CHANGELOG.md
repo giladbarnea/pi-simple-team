@@ -2,6 +2,10 @@
 
 <!-- Pi shows new entries after an update: what's new for the user (improvements, fixes, breaking changes), in one to three short lines. Add yours at the top, under "## Unreleased"; the release writes the version number. -->
 
+## Unreleased
+
+- With [Shallow Fork](https://github.com/giladbarnea/pi-shallow-fork) loaded by main, forked teammates start with just the current context. Ask for a deep fork to keep the full history.
+
 ## 2.0.67
 
 - Team List and `/team` dim what doesn't run, and Team List says when a team runs in another session.

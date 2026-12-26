@@ -178,6 +178,7 @@ That prompt creates this graph:
 
 ### Works well with
 
+- [Shallow Fork](https://github.com/giladbarnea/pi-shallow-fork): fork teammates with just the context main still sees. Ask for a deep fork if they need the full history or saved extension state.
 - [`@giladbarnea/side`](https://github.com/giladbarnea/pi-side-chat): Simple Team gives your agent teammates; Side gives **you** side chats. While a side chat is live, its team calls draw with Simple Team's own renderers.
 - [`@giladbarnea/pi-keep-cache-warm`](https://github.com/giladbarnea/pi-keep-cache-warm): main waiting on a team sets a wake-up, and `keep_cache_warm` keeps its prompt cache warm until then.
 - [`@giladbarnea/pi-time-sense`](https://github.com/giladbarnea/pi-time-sense): every teammate is a Pi session, so each one sees the clock. A teammate forked with main's context counts from main's start.

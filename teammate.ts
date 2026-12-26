@@ -9,7 +9,7 @@ export interface Teammate {
 	model?: string;
 	session?: string;
 	thinking?: ThinkingLevel;
-	forkContext?: boolean;
+	forkContext?: boolean | { deep: boolean };
 	canManageOwnTeams?: boolean;
 	showOnHerdrPane?: boolean;
 	extensionPaths?: string[];
@@ -19,7 +19,8 @@ export interface Teammate {
 /** Settings main can change for an existing teammate. Its instructions and fork choice only matter at creation. */
 export type TeammateUpdate = { teammate: string } & Partial<Pick<Teammate, "model" | "thinking" | "extensionPaths" | "piCliArgs">>;
 
-export type TeammateRecord = Required<Omit<Teammate, "extensionPaths" | "piCliArgs" | "session">> & {
+export type TeammateRecord = Required<Omit<Teammate, "extensionPaths" | "piCliArgs" | "session" | "forkContext">> & {
+	forkContext: boolean;
 	extensionPaths?: string[];
 	piCliArgs?: string[];
 	session?: string;

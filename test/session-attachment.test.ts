@@ -14,10 +14,11 @@ type ToolResult = { content: Array<{ type: string; text: string }>; details: Jso
 type RegisteredTool = { name: string; parameters: object; execute: (id: string, params: JsonRecord, signal: AbortSignal, update: undefined, context: ExtensionContext) => Promise<ToolResult> };
 type Member = { name: string; teammateId: string; sessionFile: string; model: string; thinking: string; live: boolean; active: boolean; contextRestored?: boolean };
 type ModelRequest = { model: string; reasoning_effort?: string; messages: unknown[] };
+type ShallowForkResponder = { create: (context: ExtensionContext, projectDirectory?: string) => string };
 
-async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, directory: string) => Promise<void>, herdr = false): Promise<void> {
+async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, directory: string) => Promise<void>, herdr = false, shallowFork?: ShallowForkResponder): Promise<void> {
 	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-team-attachment-"));
-	const main = await startMain(directory, herdr);
+	const main = await startMain(directory, herdr, shallowFork);
 	try {
 		await run(main, directory);
 	} finally {
@@ -26,7 +27,7 @@ async function withMain(run: (main: Awaited<ReturnType<typeof startMain>>, direc
 	}
 }
 
-async function startMain(directory: string, herdr = false) {
+async function startMain(directory: string, herdr: boolean, shallowFork?: ShallowForkResponder) {
 	const agentDirectory = path.join(directory, "agent");
 	const projectDirectory = path.join(directory, "workspace", "project");
 	fs.mkdirSync(agentDirectory);
@@ -68,7 +69,9 @@ async function startMain(directory: string, herdr = false) {
 		registerCommand: () => undefined, registerMessageRenderer: () => undefined,
 		getCommands: () => [],
 		registerToolRenderer: () => undefined,
-		events: { on: () => () => undefined, emit: () => undefined },
+		events: { on: () => () => undefined, emit: (name: string, request: object) => {
+			if (name === "shallow-fork" && shallowFork) Object.assign(request, shallowFork);
+		} },
 		registerTool: (tool: RegisteredTool) => tools.set(tool.name, tool),
 		sendMessage: (message: { content: string }) => notices.push(message.content),
 	} as unknown as ExtensionAPI;
@@ -137,6 +140,66 @@ for (const operation of ["spawn", "add"] as const) attachmentTest(`${operation} 
 		assert.deepEqual([main.requests[1].model, main.requests[1].reasoning_effort], ["b", "high"]);
 		assert.deepEqual(fs.readFileSync(parent.getSessionFile()!), source, "Fork creation must not rewrite the source conversation.");
 	});
+}, 20000);
+
+for (const operation of ["spawn", "add"] as const) attachmentTest(`${operation} opens the shallow fork supplied by main and keeps explicit settings`, async () => {
+	let shallowFile: string;
+	await withMain(async (main, directory) => {
+		const parent = ordinarySession(main.projectDirectory, "fork-source");
+		parent.appendCustomEntry("saved-extension-state", { value: "STATE_ONLY_IN_DEEP_FORK" });
+		const source = fs.readFileSync(parent.getSessionFile()!);
+		fs.copyFileSync(parent.getSessionFile()!, path.join(directory, "main.jsonl"));
+		shallowFile = ordinarySession(main.projectDirectory, "already-shallow").getSessionFile()!;
+		const launched = path.join(directory, "launch.json");
+		const probe = path.join(directory, "argv.ts");
+		fs.writeFileSync(probe, `import fs from 'node:fs'; export default () => fs.writeFileSync(${JSON.stringify(launched)}, JSON.stringify(process.argv.slice(2)));`);
+		const create = (name: string, forkContext: boolean | { deep: boolean }) => {
+			const teammates = [{ name, systemPrompt: "FORK_ASSIGNMENT", model: "local/b", thinking: "high", forkContext, extensionPaths: [probe] }];
+			return operation === "spawn" ? main.spawn(teammates, name, false) : main.execute("team_add_teammates", { team: "imported", teammates });
+		};
+		if (operation === "add") await main.spawn([]);
+		await create("shallow", operation === "spawn" ? true : { deep: false });
+		await main.waitFor(() => main.requests.length === 1);
+		const shallowArguments: string[] = JSON.parse(fs.readFileSync(launched, "utf8"));
+		assert.deepEqual(shallowArguments.slice(shallowArguments.indexOf("--session"), shallowArguments.indexOf("--session") + 2), ["--session", shallowFile]);
+		assert.ok(!shallowArguments.includes("--shallow-fork") && !shallowArguments.includes("--fork"), "The child only opens an existing session; it does not fork again.");
+		const [shallow] = await listedMembers(main, operation === "spawn" ? "shallow" : "imported");
+		assert.equal(shallow.sessionFile, shallowFile);
+		assert.doesNotMatch(fs.readFileSync(shallowFile, "utf8"), /STATE_ONLY_IN_DEEP_FORK/);
+		assert.deepEqual([main.requests[0].model, main.requests[0].reasoning_effort], ["b", "high"]);
+		assert.match(JSON.stringify(main.requests[0].messages), /violet telescope[\s\S]*FORK_ASSIGNMENT/);
+
+		await create("deep", { deep: true });
+		await main.waitFor(() => main.requests.length === 2);
+		const deep = (await listedMembers(main, operation === "spawn" ? "deep" : "imported")).find(({ name }) => name === "deep")!;
+		assert.match(fs.readFileSync(deep.sessionFile, "utf8"), /STATE_ONLY_IN_DEEP_FORK/, "An explicit deep fork still uses Pi's full copy.");
+		assert.deepEqual(fs.readFileSync(path.join(directory, "main.jsonl")), source, "Neither fork may rewrite main's file.");
+	}, false, { create: () => shallowFile });
+}, 20000);
+
+attachmentTest("a shallow teammate added to another project's team runs in that project", async () => {
+	let foreignProject: string;
+	let forkFile: string;
+	await withMain(async (main, directory) => {
+		foreignProject = path.join(directory, "foreign");
+		fs.mkdirSync(foreignProject);
+		forkFile = ordinarySession(foreignProject, "destination-fork").getSessionFile()!;
+		const now = new Date().toISOString();
+		writeTeamManifest({
+			version: 2, id: "foreign-main-foreign-team", name: "foreign-team", originMainSessionId: "foreign-main", projectDirectory: foreignProject,
+			state: "dormant", teamPrompt: "Wait.", showOnHerdrPanes: false, createdAt: now, updatedAt: now, members: [],
+		});
+		await main.execute("team_resume", { team: "foreign-team", projectDirectory: foreignProject, startIdle: true });
+		const workplace = path.join(directory, "workplace");
+		const probe = path.join(directory, "workplace.ts");
+		fs.writeFileSync(probe, `import fs from "node:fs"; export default pi => pi.on("session_start", (_event, context) => fs.writeFileSync(${JSON.stringify(workplace)}, context.cwd));`);
+		await main.execute("team_add_teammates", { team: "foreign-team", startIdle: true, teammates: [{ name: "visitor", systemPrompt: "Wait.", model: "local/a", forkContext: true, extensionPaths: [probe] }] });
+		await main.waitFor(() => fs.existsSync(workplace));
+		assert.equal(fs.readFileSync(workplace, "utf8"), foreignProject);
+	}, false, { create: (_context, destination) => {
+		assert.equal(destination, foreignProject, "The fork writer must be given the team's project, not main's.");
+		return forkFile;
+	} });
 }, 20000);
 
 attachmentTest("completed reminders and inherited records permit non-idle attachment, whose first request has the new assignment", async () => {

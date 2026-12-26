@@ -67,6 +67,8 @@ RPC is the default transport. Each teammate can request `showOnHerdrPane`. An ex
 
 RPC teammates start with `pi --mode rpc`. Children load discovered extensions like a plain `pi` launch, plus `pi-simple-team` and their explicit `extensionPaths`. Only the explicitly loaded `pi-simple-team` copy registers. Those paths must exist and be absolute. A new list is checked when it is supplied, and a saved list when its own teammate is reattached or resumed, so a stale path on a stopped teammate blocks nobody else. They persist with the member attachment and load on every RPC or Herdr resume.
 
+With [Shallow Fork](https://github.com/giladbarnea/pi-shallow-fork) loaded in main, main writes a shallow fork and the teammate opens the file with `--session`. Explicit deep forks and forks without Shallow Fork still use Pi's `--fork`. The manifest records only whether the teammate was forked, not which kind of fork it was.
+
 A normal child registers only parent-team member tools. A child with `canManageOwnTeams: true` also registers manager tools in the same runtime.
 
 Every child runs the same runtime regardless of transport: it starts a local delivery server, then registers that server and its session identity through the parent callback. Startup completes only after registration.
